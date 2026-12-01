@@ -1,4 +1,4 @@
-"""Smoke tests for the DeployRisk CLI scaffold."""
+"""Smoke tests for the DeployRisk CLI entry point."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ def test_cli_version() -> None:
     assert __version__ in result.stdout
 
 
-def test_cli_scan_scaffold() -> None:
-    result = runner.invoke(app, ["scan", "."])
+def test_cli_help_lists_scan() -> None:
+    result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    assert "Scan command scaffold ready" in result.stdout
+    assert "scan" in result.stdout

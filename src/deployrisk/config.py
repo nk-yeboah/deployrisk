@@ -52,6 +52,8 @@ class ScanConfig(BaseModel):
 
     target: TargetEnvironment = Field(default=TargetEnvironment.PRODUCTION)
     max_commits: int = Field(default=20, ge=1, le=200)
+    max_files: int = Field(default=5000, ge=1, le=100_000)
+    max_file_size_bytes: int = Field(default=1_048_576, ge=1024, le=50_000_000)
     github_token: SecretStr | None = Field(
         default=None,
         repr=False,
