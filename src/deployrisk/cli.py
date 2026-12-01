@@ -119,7 +119,10 @@ def scan(
         help="Optional file path to write the JSON scan report.",
     ),
 ) -> None:
-    """Scan a local repository for probabilistic deployment risks."""
+    """Scan a local repository for probabilistic deployment risks.
+
+    Example: deployrisk scan tests/fixtures/clean_fastapi --format json
+    """
     fmt = output_format.lower().strip()
     if fmt not in {"rich", "json"}:
         console.print(f"[red]Unsupported format '{output_format}'. Use 'rich' or 'json'.[/red]")

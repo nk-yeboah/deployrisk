@@ -20,7 +20,7 @@ from deployrisk.schemas import (
 def test_scan_report_serialization_roundtrip() -> None:
     report = ScanReport(
         scan_id="scan-001",
-        repo_path="./examples/clean_app",
+        repo_path="tests/fixtures/clean_fastapi",
         target="staging",
         risk_score=12.5,
         risk_level=RiskLevel.LOW,

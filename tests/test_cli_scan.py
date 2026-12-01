@@ -51,3 +51,15 @@ def test_cli_scan_clean_fixture_rich_output() -> None:
 def test_cli_scan_missing_repo_exits_nonzero(tmp_path: Path) -> None:
     result = runner.invoke(app, ["scan", str(tmp_path / "missing_repo")])
     assert result.exit_code == 1
+
+
+def test_cli_scan_each_fixture_path_succeeds() -> None:
+    fixture_dirs = sorted(p for p in FIXTURES_DIR.iterdir() if p.is_dir())
+    assert [p.name for p in fixture_dirs] == ["clean_fastapi", "risky_app"]
+
+    for fixture_dir in fixture_dirs:
+        result = runner.invoke(app, ["scan", str(fixture_dir), "--format", "json"])
+        assert result.exit_code == 0, f"Failed scanning {fixture_dir}: {result.stdout}"
+        report = ScanReport.model_validate_json(result.stdout)
+        assert report.repo_path == str(fixture_dir.resolve())
+
