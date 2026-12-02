@@ -208,8 +208,12 @@ def test_migration_and_git_checks_trigger_and_pass() -> None:
             migrations=[
                 MigrationInfo(
                     file_path="alembic/versions/0002.py",
+                    revision="0002",
+                    down_revision="missing_rev",
+                    has_upgrade=True,
+                    is_empty_upgrade=False,
+                    has_downgrade=False,
                     destructive_operations=["op.drop_table"],
-                    is_empty_upgrade=True,
                     is_valid=True,
                 )
             ],
@@ -229,7 +233,16 @@ def test_migration_and_git_checks_trigger_and_pass() -> None:
     clean_snap = RepositorySnapshot(
         repo_path=".",
         parsed=ParsedRepoData(
-            migrations=[MigrationInfo(file_path="alembic/versions/0001.py", is_valid=True)],
+            migrations=[
+                MigrationInfo(
+                    file_path="alembic/versions/0001.py",
+                    has_upgrade=True,
+                    is_empty_upgrade=False,
+                    has_downgrade=True,
+                    is_empty_downgrade=False,
+                    is_valid=True,
+                )
+            ],
             pending_migration_count=0,
         ),
         git_metadata=GitMetadata(
@@ -242,6 +255,46 @@ def test_migration_and_git_checks_trigger_and_pass() -> None:
     assert DestructiveMigrationCheck().evaluate(clean_snap, cfg) == []
     assert PendingMigrationCheck().evaluate(clean_snap, cfg) == []
     assert RiskyRecentChangesCheck().evaluate(clean_snap, cfg) == []
+
+
+def test_staging_vs_production_produce_different_findings() -> None:
+    snap = RepositorySnapshot(
+        repo_path=".",
+        parsed=ParsedRepoData(
+            env_vars=[
+                EnvVarSpec(
+                    name="DEBUG",
+                    has_default=True,
+                    is_empty_default=False,
+                    is_insecure_default=True,
+                    insecure_reason="DEBUG=true",
+                    source_file=".env.example",
+                    line_number=1,
+                )
+            ],
+            workflows=[
+                WorkflowInfo(
+                    file_path=".github/workflows/deploy.yml",
+                    has_test_job=True,
+                    has_dependency_caching=True,
+                    has_python_version_pin=True,
+                    has_deploy_without_environment=True,
+                    is_valid=True,
+                )
+            ],
+        ),
+    )
+    prod_cfg = _cfg(TargetEnvironment.PRODUCTION)
+    staging_cfg = _cfg(TargetEnvironment.STAGING)
+
+    prod_cfg_res = InsecureDefaultsCheck().evaluate(snap, prod_cfg)[0]
+    staging_cfg_res = InsecureDefaultsCheck().evaluate(snap, staging_cfg)[0]
+    assert prod_cfg_res.severity != staging_cfg_res.severity
+    assert prod_cfg_res.weight > staging_cfg_res.weight
+
+    prod_ci_res = UnprotectedDeployJobCheck().evaluate(snap, prod_cfg)[0]
+    staging_ci_res = UnprotectedDeployJobCheck().evaluate(snap, staging_cfg)[0]
+    assert prod_ci_res.weight > staging_ci_res.weight
 
 
 def test_malformed_and_empty_repo_handled_gracefully(tmp_path: Path) -> None:

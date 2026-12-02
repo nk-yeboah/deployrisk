@@ -75,10 +75,12 @@ class DockerfileInfo(BaseModel):
     file_path: str
     base_images: list[str] = Field(default_factory=list)
     unpinned_base_images: list[str] = Field(default_factory=list)
+    unpinned_line: int | None = None
     has_user_directive: bool = False
     runs_as_root: bool = True
     has_healthcheck: bool = False
     copy_all_detected: bool = False
+    copy_all_line: int | None = None
     risk_count: int = 0
 
 
@@ -115,6 +117,8 @@ class MigrationInfo(BaseModel):
     down_revision: str | None = None
     has_upgrade: bool = False
     is_empty_upgrade: bool = False
+    has_downgrade: bool = False
+    is_empty_downgrade: bool = False
     destructive_operations: list[str] = Field(default_factory=list)
     is_valid: bool = True
 

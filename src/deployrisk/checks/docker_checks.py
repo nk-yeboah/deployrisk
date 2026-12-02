@@ -16,11 +16,14 @@ class UnpinnedBaseImageCheck:
     def evaluate(self, snapshot: RepositorySnapshot, config: DeployRiskConfig) -> list[CheckResult]:
         evidence: list[str] = []
         file_path: str | None = None
+        line_number: int | None = None
 
         for df in snapshot.parsed.dockerfiles:
             for img in df.unpinned_base_images:
                 evidence.append(f"FROM {img} in {df.file_path}")
-                file_path = file_path or df.file_path
+                if file_path is None:
+                    file_path = df.file_path
+                    line_number = df.unpinned_line
 
         for comp in snapshot.parsed.compose_files:
             for img in comp.unpinned_images:
@@ -44,6 +47,7 @@ class UnpinnedBaseImageCheck:
                 remediation="Pin container images to an explicit version tag (e.g., python:3.12.7-slim) or SHA256 digest.",
                 weight=14.0,
                 file_path=file_path,
+                line_number=line_number,
             )
         ]
 
@@ -118,6 +122,10 @@ class MissingDockerignoreCheck:
             return []
 
         copy_all = any(df.copy_all_detected for df in snapshot.parsed.dockerfiles)
+        copy_line = next(
+            (df.copy_all_line for df in snapshot.parsed.dockerfiles if df.copy_all_line is not None),
+            None,
+        )
         severity = Severity.MEDIUM if copy_all else Severity.LOW
         weight = 8.0 if copy_all else 5.0
 
@@ -139,5 +147,6 @@ class MissingDockerignoreCheck:
                 remediation="Add a .dockerignore excluding .git, .venv, __pycache__, tests, and .env* files.",
                 weight=weight,
                 file_path=snapshot.parsed.dockerfiles[0].file_path,
+                line_number=copy_line,
             )
         ]

@@ -21,10 +21,11 @@ class DestructiveMigrationCheck:
             return []
 
         evidence = [
-            f"{m.file_path}: {', '.join(m.destructive_operations)}"
+            f"{m.file_path} (revision={m.revision or 'unknown'}): {', '.join(m.destructive_operations)}"
             for m in destructive[:5]
         ]
         weight = min(25.0, 15.0 + len(destructive) * 5.0)
+        first = destructive[0]
         return [
             CheckResult(
                 id=self.check_id,
@@ -37,17 +38,17 @@ class DestructiveMigrationCheck:
                 ),
                 evidence=evidence,
                 remediation=(
-                    "Verify database backups and consider an expand-and-contract migration "
-                    "before dropping tables or columns."
+                    f"Verify backups and review {first.file_path} (revision={first.revision or 'unknown'}) "
+                    "using an expand-and-contract rollout before dropping tables or columns."
                 ),
                 weight=weight,
-                file_path=destructive[0].file_path,
+                file_path=first.file_path,
             )
         ]
 
 
 class PendingMigrationCheck:
-    """Detect empty migration stubs or divergent Alembic revision heads."""
+    """Detect broken revision chains, branched Alembic heads, or missing downgrade paths."""
 
     check_id = "DB-002"
 
@@ -56,27 +57,59 @@ class PendingMigrationCheck:
         if pending_count <= 0:
             return []
 
-        empty_files = [
-            m.file_path for m in snapshot.parsed.migrations if m.is_valid and m.is_empty_upgrade
-        ]
-        evidence = [f"Empty upgrade() stub in {fp}" for fp in empty_files[:4]]
+        valid = [m for m in snapshot.parsed.migrations if m.is_valid]
+        with_rev = [m for m in valid if m.revision]
+        all_revisions = {m.revision for m in with_rev}
+        referenced_parents = {m.down_revision for m in with_rev if m.down_revision}
+
+        evidence: list[str] = []
+        primary_file: str | None = None
+
+        if len(with_rev) >= 2:
+            heads = [m for m in with_rev if m.revision not in referenced_parents]
+            if len(heads) > 1:
+                head_desc = ", ".join(
+                    f"{h.file_path} (revision={h.revision})" for h in heads[:3]
+                )
+                evidence.append(f"Multiple Alembic heads detected: {head_desc}")
+                primary_file = heads[0].file_path
+
+            for m in with_rev:
+                if m.down_revision is not None and m.down_revision not in all_revisions:
+                    evidence.append(
+                        f"Broken revision link in {m.file_path} (revision={m.revision}): "
+                        f"down_revision='{m.down_revision}' not found"
+                    )
+                    primary_file = primary_file or m.file_path
+
+        for m in valid:
+            if m.has_upgrade and not m.is_empty_upgrade and (not m.has_downgrade or m.is_empty_downgrade):
+                evidence.append(
+                    f"Missing or empty downgrade() rollback in {m.file_path} "
+                    f"(revision={m.revision or 'unknown'})"
+                )
+                primary_file = primary_file or m.file_path
+
         if not evidence:
-            evidence.append(f"Detected {pending_count} branched/unmerged Alembic head(s).")
+            return []
 
         weight = min(20.0, 10.0 + pending_count * 4.0)
         return [
             CheckResult(
                 id=self.check_id,
-                title="Pending or branched database migrations",
+                title="Migration chain or rollback risk",
                 category=FailureCategory.DATABASE_MIGRATION,
                 severity=Severity.HIGH,
                 description=(
-                    f"Detected {pending_count} incomplete migration stub(s) or divergent "
-                    "Alembic revision head(s) that may fail 'alembic upgrade head'."
+                    "Detected broken revision links, branched Alembic heads, or migrations "
+                    "without a downgrade() rollback path."
                 ),
-                evidence=evidence,
-                remediation="Complete empty migration scripts or run 'alembic merge heads' before deploying.",
+                evidence=evidence[:5],
+                remediation=(
+                    "Resolve branched Alembic heads ('alembic merge heads'), fix broken "
+                    "down_revision links, and implement downgrade() rollback steps."
+                ),
                 weight=weight,
-                file_path=empty_files[0] if empty_files else None,
+                file_path=primary_file,
             )
         ]

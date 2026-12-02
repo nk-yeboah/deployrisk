@@ -201,7 +201,17 @@ def upgrade():
     stub = 'revision = "def456"\ndown_revision = "0001"\ndef upgrade():\n    pass\n'
     stub_mig = parse_alembic_migration(stub, "alembic/versions/def456.py")
     assert stub_mig.is_empty_upgrade is True
-    assert compute_pending_migrations([mig, stub_mig]) >= 2
+    # Empty migration file alone must not trigger a pending-migration finding
+    assert compute_pending_migrations([stub_mig]) == 0
+
+    clean_with_downgrade = (
+        'revision = "0001"\ndown_revision = None\n'
+        'def upgrade():\n    op.create_table("users")\n'
+        'def downgrade():\n    op.drop_table("users")\n'
+    )
+    clean_mig = parse_alembic_migration(clean_with_downgrade, "alembic/versions/0001.py")
+    assert clean_mig.destructive_operations == []
+    assert compute_pending_migrations([clean_mig]) == 0
 
     warnings: list[str] = []
     assert not parse_alembic_migration("def broken(:", "bad.py", warnings).is_valid

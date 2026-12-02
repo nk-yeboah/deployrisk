@@ -26,12 +26,23 @@ _SEVERITY_TO_PRIORITY: dict[Severity, int] = {
     Severity.INFO: 5,
 }
 
+_SEVERITY_CATEGORY_MULTIPLIER: dict[Severity, float] = {
+    Severity.CRITICAL: 1.5,
+    Severity.HIGH: 1.25,
+    Severity.MEDIUM: 1.0,
+    Severity.LOW: 0.75,
+    Severity.INFO: 0.5,
+}
+
 # Target multipliers reflect stricter operational blast radius in staging/production.
 _TARGET_MULTIPLIERS: dict[TargetEnvironment, float] = {
     TargetEnvironment.PRODUCTION: 1.0,
     TargetEnvironment.STAGING: 0.9,
     TargetEnvironment.DEVELOPMENT: 0.7,
 }
+
+# Reserve 100.0 for future verified historical deployment-failure signals.
+MAX_RULE_BASED_SCORE = 95.0
 
 
 class ExplanationEngine:
@@ -49,13 +60,14 @@ class ExplanationEngine:
         Scoring formula:
           - Sum `weight` across all triggered checks.
           - Apply the target environment multiplier (production=1.0, staging=0.9,
-            development=0.7) and clamp to [0.0, 100.0].
+            development=0.7) and cap at 95.0 (reserving 100.0 for verified historical
+            failure signals).
           - Map to LOW (<=24.9), MEDIUM (<=49.9), HIGH (<=74.9), CRITICAL (>74.9).
         """
         ordered = sorted(check_results, key=lambda c: (-c.weight, c.id))
         multiplier = _TARGET_MULTIPLIERS[config.scan.target]
         raw_total = sum(c.weight for c in ordered) * multiplier
-        risk_score = round(min(100.0, max(0.0, raw_total)), 2)
+        risk_score = round(min(MAX_RULE_BASED_SCORE, max(0.0, raw_total)), 2)
         risk_level = config.thresholds.classify(risk_score)
 
         top_factors: list[RiskFactor] = []
@@ -71,40 +83,69 @@ class ExplanationEngine:
                     title=chk.title,
                     category=chk.category,
                     severity=chk.severity,
-                    contribution=round(min(100.0, chk.weight * multiplier), 2),
+                    contribution=round(min(MAX_RULE_BASED_SCORE, chk.weight * multiplier), 2),
                     explanation=f"{chk.description}{evidence_suffix}",
                     file_path=chk.file_path,
                     line_number=chk.line_number,
                 )
             )
 
-        recommendations: list[Remediation] = [
-            Remediation(
-                check_id=chk.id,
-                priority=_SEVERITY_TO_PRIORITY[chk.severity],
-                action=chk.remediation,
-                rationale=chk.description,
-                category=chk.category,
-            )
-            for chk in ordered[:5]
-        ]
-
-        # Category probability distribution
-        cat_totals: dict[FailureCategory, float] = {cat: 0.01 for cat in FailureCategory}
+        # Deduplicate recommendations by check_id and normalized action text
+        recommendations: list[Remediation] = []
+        seen_keys: set[tuple[str, str]] = set()
         for chk in ordered:
-            cat_totals[chk.category] += chk.weight
-        total_weight = sum(cat_totals.values())
-        category_probs = sorted(
-            [
-                CategoryProbability(category=cat, probability=round(w / total_weight, 4))
-                for cat, w in cat_totals.items()
-            ],
-            key=lambda cp: cp.probability,
-            reverse=True,
-        )
-        predicted_category = category_probs[0].category if ordered else None
+            key = (chk.id, chk.remediation.strip().lower())
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            recommendations.append(
+                Remediation(
+                    check_id=chk.id,
+                    priority=_SEVERITY_TO_PRIORITY[chk.severity],
+                    action=chk.remediation,
+                    rationale=chk.description,
+                    category=chk.category,
+                )
+            )
+            if len(recommendations) >= 5:
+                break
 
-        # Evidence-based confidence calculation
+        # Heuristic category evidence distribution
+        if not ordered:
+            category_probs = [
+                CategoryProbability(category=cat, probability=0.0)
+                for cat in FailureCategory
+            ]
+            predicted_category = None
+            category_note = "No deployment-failure category evidence detected."
+        else:
+            cat_weights: dict[FailureCategory, float] = {cat: 0.0 for cat in FailureCategory}
+            cat_counts: dict[FailureCategory, int] = {cat: 0 for cat in FailureCategory}
+            for chk in ordered:
+                sev_mult = _SEVERITY_CATEGORY_MULTIPLIER[chk.severity]
+                cat_weights[chk.category] += chk.weight * sev_mult
+                cat_counts[chk.category] += 1
+            # Incorporate number of triggered checks per category
+            cat_scores = {
+                cat: cat_weights[cat] * (1.0 + 0.1 * cat_counts[cat])
+                for cat in FailureCategory
+            }
+            total_weight = sum(cat_scores.values()) or 1.0
+            category_probs = sorted(
+                [
+                    CategoryProbability(category=cat, probability=round(w / total_weight, 4))
+                    for cat, w in cat_scores.items()
+                ],
+                key=lambda cp: cp.probability,
+                reverse=True,
+            )
+            predicted_category = category_probs[0].category
+            category_note = (
+                "Heuristic category evidence derived from triggered static check weights, "
+                "severities, and counts (not ML probabilities)."
+            )
+
+        # Separate data coverage from prediction confidence
         parsed = snapshot.parsed
         signal_families = [
             bool(parsed.dependencies or parsed.lockfiles),
@@ -115,22 +156,41 @@ class ExplanationEngine:
         ]
         data_coverage = round(sum(1 for present in signal_families if present) / 5.0, 2)
         has_git = snapshot.git_metadata.is_git_repo
+        strong_evidence = any(
+            c.severity in {Severity.HIGH, Severity.CRITICAL} for c in ordered
+        )
 
-        if data_coverage >= 0.6:
+        if not ordered:
+            if data_coverage >= 0.4:
+                confidence = ConfidenceLevel.MEDIUM
+                confidence_reason = (
+                    "No deployment-risk indicators were detected, but static analysis cannot "
+                    "verify runtime behavior, secrets, infrastructure state, or external-service health."
+                )
+            else:
+                confidence = ConfidenceLevel.LOW
+                confidence_reason = (
+                    f"Low signal coverage ({data_coverage:.0%}); no static indicators triggered, "
+                    "but static analysis cannot verify runtime behavior or missing infrastructure files."
+                )
+        elif data_coverage >= 0.6 and (len(ordered) >= 2 or strong_evidence):
             confidence = ConfidenceLevel.HIGH
             confidence_reason = (
-                f"High signal coverage ({data_coverage:.0%} of deployment artifact families present"
-                f"{', plus Git history' if has_git else ''})."
+                f"High signal coverage ({data_coverage:.0%}"
+                f"{', plus Git history' if has_git else ''}) with {len(ordered)} corroborating "
+                "static risk finding(s)."
             )
-        elif data_coverage >= 0.4:
+        elif data_coverage >= 0.4 or len(ordered) >= 2:
             confidence = ConfidenceLevel.MEDIUM
             confidence_reason = (
-                f"Moderate signal coverage ({data_coverage:.0%} of deployment artifact families present)."
+                f"Moderate confidence ({data_coverage:.0%} signal coverage, "
+                f"{len(ordered)} triggered check(s) across {snapshot.total_files_scanned} scanned file(s))."
             )
         else:
             confidence = ConfidenceLevel.LOW
             confidence_reason = (
-                f"Low signal coverage ({data_coverage:.0%}); few deployment configuration files found."
+                f"Low signal coverage ({data_coverage:.0%}); assessment relies on limited "
+                "static configuration files."
             )
 
         return ScanReport(
@@ -142,6 +202,7 @@ class ExplanationEngine:
             risk_level=risk_level,
             predicted_category=predicted_category,
             category_probabilities=category_probs,
+            category_evidence_note=category_note,
             top_risk_factors=top_factors,
             recommendations=recommendations,
             confidence=confidence,

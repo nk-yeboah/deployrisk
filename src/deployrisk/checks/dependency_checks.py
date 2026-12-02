@@ -40,6 +40,11 @@ class UnpinnedDependenciesCheck:
         weight = min(22.0, 10.0 + len(unpinned) * 4.0)
         severity = Severity.HIGH if len(unpinned) >= 3 else Severity.MEDIUM
         first = unpinned[0]
+        evidence = [
+            f"{d.name} ({d.specifier or 'unpinned'}) in {d.source_file}"
+            + (f":{d.line_number}" if d.line_number else "")
+            for d in unpinned[:5]
+        ]
         return [
             CheckResult(
                 id=self.check_id,
@@ -50,10 +55,10 @@ class UnpinnedDependenciesCheck:
                     f"Found {len(unpinned)} dependency(ies) without version constraints, "
                     "which can pull breaking upstream releases at build or deploy time."
                 ),
-                evidence=[f"{d.name} in {d.source_file}" for d in unpinned[:5]],
+                evidence=evidence,
                 remediation=(
-                    f"Pin unpinned dependencies (e.g. {', '.join(names[:3])}) with compatible "
-                    "version bounds such as '>=1.0,<2.0' or commit a lockfile."
+                    f"Pin unpinned dependencies ({', '.join(names[:3])}) in {first.source_file} "
+                    "with compatible version bounds such as '>=1.0,<2.0' or commit a lockfile."
                 ),
                 weight=weight,
                 file_path=first.source_file,
@@ -74,6 +79,11 @@ class BroadVersionConstraintCheck:
 
         weight = min(14.0, 5.0 + len(broad) * 3.0)
         first = broad[0]
+        evidence = [
+            f"{d.name} ({d.specifier}) in {d.source_file}"
+            + (f":{d.line_number}" if d.line_number else "")
+            for d in broad[:5]
+        ]
         return [
             CheckResult(
                 id=self.check_id,
@@ -84,10 +94,10 @@ class BroadVersionConstraintCheck:
                     f"Found {len(broad)} dependency(ies) with lower-bound-only or wildcard "
                     "constraints that allow unbounded major-version upgrades."
                 ),
-                evidence=[f"{d.name}{d.specifier} ({d.source_file})" for d in broad[:5]],
+                evidence=evidence,
                 remediation=(
-                    f"Add upper major-version bounds to {first.name} (for example, "
-                    "use '>=2.0,<3.0' instead of '>=2.0')."
+                    f"Add upper major-version bounds to {first.name} ({first.specifier}) in "
+                    f"{first.source_file} (for example, '>=2.0,<3.0')."
                 ),
                 weight=weight,
                 file_path=first.source_file,

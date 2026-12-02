@@ -114,7 +114,11 @@ class ScanReport(BaseModel):
     )
     category_probabilities: list[CategoryProbability] = Field(
         default_factory=list,
-        description="Probability distribution across failure categories.",
+        description="Heuristic category evidence distribution across failure categories.",
+    )
+    category_evidence_note: str = Field(
+        default="Heuristic category evidence derived from triggered checks (not ML probabilities).",
+        description="Clarifies how category_probabilities were computed.",
     )
     top_risk_factors: list[RiskFactor] = Field(
         default_factory=list,

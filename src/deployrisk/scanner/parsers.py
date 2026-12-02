@@ -284,12 +284,14 @@ def parse_dockerfile(
     """Analyze a Dockerfile for common deployment and security risks."""
     base_images: list[str] = []
     unpinned_images: list[str] = []
+    unpinned_line: int | None = None
     has_user = False
     last_user = ""
     has_healthcheck = False
     copy_all = False
+    copy_all_line: int | None = None
 
-    for raw_line in content.splitlines():
+    for line_no, raw_line in enumerate(content.splitlines(), start=1):
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -301,6 +303,8 @@ def parse_dockerfile(
                 base_images.append(img)
                 if _is_image_unpinned(img):
                     unpinned_images.append(img)
+                    if unpinned_line is None:
+                        unpinned_line = line_no
         elif upper.startswith("USER "):
             has_user = True
             last_user = line.split(None, 1)[1].strip().lower()
@@ -311,6 +315,8 @@ def parse_dockerfile(
             tokens = line.split()
             if len(tokens) >= 3 and tokens[1] in {".", "./"}:
                 copy_all = True
+                if copy_all_line is None:
+                    copy_all_line = line_no
 
     runs_as_root = (not has_user) or (last_user in {"root", "0", "0:0"})
     risk_count = 0
@@ -327,10 +333,12 @@ def parse_dockerfile(
         file_path=file_path,
         base_images=base_images,
         unpinned_base_images=unpinned_images,
+        unpinned_line=unpinned_line,
         has_user_directive=has_user,
         runs_as_root=runs_as_root,
         has_healthcheck=has_healthcheck,
         copy_all_detected=copy_all,
+        copy_all_line=copy_all_line,
         risk_count=risk_count,
     )
 
@@ -512,8 +520,19 @@ def parse_alembic_migration(
     down_revision: str | None = None
     has_upgrade = False
     is_empty_upgrade = False
+    has_downgrade = False
+    is_empty_downgrade = False
     destructive_ops: list[str] = []
 
+    def _is_empty_body(stmts: list[ast.stmt]) -> bool:
+        non_pass = [
+            stmt for stmt in stmts
+            if not isinstance(stmt, ast.Pass)
+            and not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))
+        ]
+        return len(non_pass) == 0
+
+    upgrade_node: ast.FunctionDef | None = None
     for node in tree.body:
         if isinstance(node, ast.Assign):
             for target in node.targets:
@@ -530,24 +549,24 @@ def parse_alembic_migration(
                     down_revision = _extract_str_assign(node.value)
         elif isinstance(node, ast.FunctionDef) and node.name == "upgrade":
             has_upgrade = True
-            non_pass = [
-                stmt for stmt in node.body
-                if not isinstance(stmt, ast.Pass)
-                and not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))
-            ]
-            is_empty_upgrade = len(non_pass) == 0
+            is_empty_upgrade = _is_empty_body(node.body)
+            upgrade_node = node
+        elif isinstance(node, ast.FunctionDef) and node.name == "downgrade":
+            has_downgrade = True
+            is_empty_downgrade = _is_empty_body(node.body)
 
-    for sub in ast.walk(tree):
-        if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
-            if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "op":
-                if sub.func.attr in _DESTRUCTIVE_OP_CALLS:
-                    destructive_ops.append(f"op.{sub.func.attr}")
-                elif sub.func.attr == "execute" and sub.args:
-                    first = sub.args[0]
-                    if isinstance(first, ast.Constant) and isinstance(first.value, str):
-                        sql_lower = first.value.lower()
-                        if any(kw in sql_lower for kw in _DESTRUCTIVE_SQL_KEYWORDS):
-                            destructive_ops.append("op.execute(destructive SQL)")
+    if upgrade_node is not None:
+        for sub in ast.walk(upgrade_node):
+            if isinstance(sub, ast.Call) and isinstance(sub.func, ast.Attribute):
+                if isinstance(sub.func.value, ast.Name) and sub.func.value.id == "op":
+                    if sub.func.attr in _DESTRUCTIVE_OP_CALLS:
+                        destructive_ops.append(f"op.{sub.func.attr}")
+                    elif sub.func.attr == "execute" and sub.args:
+                        first = sub.args[0]
+                        if isinstance(first, ast.Constant) and isinstance(first.value, str):
+                            sql_lower = first.value.lower()
+                            if any(kw in sql_lower for kw in _DESTRUCTIVE_SQL_KEYWORDS):
+                                destructive_ops.append("op.execute(destructive SQL)")
 
     return MigrationInfo(
         file_path=file_path,
@@ -555,27 +574,43 @@ def parse_alembic_migration(
         down_revision=down_revision,
         has_upgrade=has_upgrade,
         is_empty_upgrade=is_empty_upgrade,
+        has_downgrade=has_downgrade,
+        is_empty_downgrade=is_empty_downgrade,
         destructive_operations=sorted(set(destructive_ops)),
         is_valid=True,
     )
 
 
 def compute_pending_migrations(migrations: list[MigrationInfo]) -> int:
-    """Estimate pending or branched migrations from Alembic revision chains.
+    """Detect broken revision chains, branched heads, or missing downgrade paths.
 
-    Counts:
-      - migrations with empty `upgrade()` bodies (stub/unimplemented migrations)
-      - extra heads beyond a single linear head when multiple revisions exist
+    Does NOT treat an isolated empty `upgrade()` file as a pending migration by itself.
     """
-    valid = [m for m in migrations if m.is_valid and m.revision]
+    valid = [m for m in migrations if m.is_valid]
     if not valid:
-        return sum(1 for m in migrations if m.is_valid and m.is_empty_upgrade)
+        return 0
 
-    referenced_parents = {m.down_revision for m in valid if m.down_revision}
-    heads = [m for m in valid if m.revision not in referenced_parents]
-    extra_heads = max(0, len(heads) - 1)
-    empty_stubs = sum(1 for m in valid if m.is_empty_upgrade)
-    return extra_heads + empty_stubs
+    with_rev = [m for m in valid if m.revision]
+    all_revisions = {m.revision for m in with_rev}
+    referenced_parents = {m.down_revision for m in with_rev if m.down_revision}
+
+    extra_heads = 0
+    broken_links = 0
+    if len(with_rev) >= 2:
+        heads = [m for m in with_rev if m.revision not in referenced_parents]
+        extra_heads = max(0, len(heads) - 1)
+        broken_links = sum(
+            1
+            for m in with_rev
+            if m.down_revision is not None and m.down_revision not in all_revisions
+        )
+
+    missing_downgrade = sum(
+        1
+        for m in valid
+        if m.has_upgrade and not m.is_empty_upgrade and (not m.has_downgrade or m.is_empty_downgrade)
+    )
+    return extra_heads + broken_links + missing_downgrade
 
 
 def is_alembic_migration_path(rel_path: Path) -> bool:
