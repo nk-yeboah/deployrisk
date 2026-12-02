@@ -10,11 +10,13 @@ from rich.panel import Panel
 from rich.table import Table
 
 from deployrisk import __version__
+from deployrisk.checks import CheckRunner
 from deployrisk.config import TargetEnvironment, load_config
+from deployrisk.explainers import ExplanationEngine
 from deployrisk.features.extractor import FeatureExtractor
-from deployrisk.scanner.baseline_scorer import build_baseline_scan_report
 from deployrisk.scanner.repository import RepositoryScanner
 from deployrisk.schemas import RiskLevel, ScanReport
+from deployrisk.storage import ScanHistoryStore
 
 app = typer.Typer(
     name="deployrisk",
@@ -44,7 +46,7 @@ def main(
     """DeployRisk CLI entry point."""
 
 
-def _render_rich_report(report: ScanReport, feature_dict: dict[str, int]) -> None:
+def _render_rich_report(report: ScanReport, feature_dict: dict[str, int] | None = None) -> None:
     color_map = {
         RiskLevel.LOW: "green",
         RiskLevel.MEDIUM: "yellow",
@@ -57,6 +59,7 @@ def _render_rich_report(report: ScanReport, feature_dict: dict[str, int]) -> Non
         f"[{color}]Risk Score: {report.risk_score:.1f}/100 ({report.risk_level.value})[/{color}]\n"
         f"Target: [bold]{report.target}[/bold] | "
         f"Confidence: [bold]{report.confidence.value}[/bold] (coverage {report.data_coverage:.0%})\n"
+        f"Confidence Reason: {report.confidence_reason}\n"
         f"Predicted Category: [bold]{report.predicted_category.value if report.predicted_category else 'none'}[/bold]\n"
         f"[dim]{report.disclaimer}[/dim]"
     )
@@ -87,13 +90,14 @@ def _render_rich_report(report: ScanReport, feature_dict: dict[str, int]) -> Non
             rec_table.add_row(f"P{rec.priority}", rec.action)
         console.print(rec_table)
 
-    console.print(
-        f"[dim]Extracted {len(feature_dict)} features | "
-        f"deps={feature_dict['dependency_count']}, "
-        f"unpinned={feature_dict['unpinned_dependency_count']}, "
-        f"workflows={feature_dict['workflow_count']}, "
-        f"migrations={feature_dict['migration_count']}[/dim]"
-    )
+    if feature_dict is not None:
+        console.print(
+            f"[dim]Extracted {len(feature_dict)} features | "
+            f"deps={feature_dict['dependency_count']}, "
+            f"unpinned={feature_dict['unpinned_dependency_count']}, "
+            f"workflows={feature_dict['workflow_count']}, "
+            f"migrations={feature_dict['migration_count']}[/dim]"
+        )
 
 
 @app.command()
@@ -118,6 +122,11 @@ def scan(
         "-o",
         help="Optional file path to write the JSON scan report.",
     ),
+    db_path: Path | None = typer.Option(
+        None,
+        "--db-path",
+        help="Optional SQLite path for storing scan history.",
+    ),
 ) -> None:
     """Scan a local repository for probabilistic deployment risks.
 
@@ -129,6 +138,10 @@ def scan(
         raise typer.Exit(code=2)
 
     config = load_config()
+    if db_path is not None:
+        config = config.model_copy(
+            update={"storage": config.storage.model_copy(update={"db_path": db_path})}
+        )
     config = config.model_copy(
         update={"scan": config.scan.model_copy(update={"target": target})}
     )
@@ -140,9 +153,11 @@ def scan(
         console.print(f"[red]Scan error:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
-    extractor = FeatureExtractor()
-    features = extractor.extract(snapshot)
-    report = build_baseline_scan_report(snapshot, features, config)
+    features = FeatureExtractor().extract(snapshot)
+    check_results = CheckRunner().run(snapshot, config)
+    report = ExplanationEngine().explain(check_results, snapshot, config)
+
+    ScanHistoryStore(config.storage.db_path).save(report)
     json_payload = report.model_dump_json(indent=2)
 
     if output is not None:
@@ -155,3 +170,37 @@ def scan(
         _render_rich_report(report, features.to_dict())
         if output is not None:
             console.print(f"[green]JSON report saved to {output}[/green]")
+
+
+@app.command()
+def explain(
+    scan_id: str = typer.Argument(..., help="Scan ID to retrieve and explain."),
+    output_format: str = typer.Option(
+        "rich",
+        "--format",
+        "-f",
+        help="Output format: rich or json.",
+    ),
+    db_path: Path | None = typer.Option(
+        None,
+        "--db-path",
+        help="Optional SQLite path for reading scan history.",
+    ),
+) -> None:
+    """Retrieve and display the full explanation for a saved scan ID."""
+    fmt = output_format.lower().strip()
+    if fmt not in {"rich", "json"}:
+        console.print(f"[red]Unsupported format '{output_format}'. Use 'rich' or 'json'.[/red]")
+        raise typer.Exit(code=2)
+
+    config = load_config()
+    resolved_db = db_path if db_path is not None else config.storage.db_path
+    report = ScanHistoryStore(resolved_db).get(scan_id)
+    if report is None:
+        console.print(f"[red]Scan ID '{scan_id}' not found in {resolved_db}.[/red]")
+        raise typer.Exit(code=1)
+
+    if fmt == "json":
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        _render_rich_report(report)
