@@ -1,0 +1,62 @@
+{
+  "schema_version": "1.0",
+  "dataset_type": "synthetic",
+  "model_features": [
+    "dependency_count",
+    "unpinned_dependency_count",
+    "broad_version_constraint_count",
+    "has_lockfile",
+    "env_var_count",
+    "missing_env_var_count",
+    "dockerfile_risk_count",
+    "unpinned_base_image",
+    "runs_as_root",
+    "has_healthcheck",
+    "has_dockerignore",
+    "workflow_count",
+    "workflow_has_tests",
+    "workflow_has_dependency_caching",
+    "migration_count",
+    "pending_migration_count",
+    "destructive_migration_count",
+    "recent_changed_file_count",
+    "infra_file_change_count",
+    "recent_commit_count",
+    "deployment_target"
+  ],
+  "numeric_features": [
+    "dependency_count",
+    "unpinned_dependency_count",
+    "broad_version_constraint_count",
+    "has_lockfile",
+    "env_var_count",
+    "missing_env_var_count",
+    "dockerfile_risk_count",
+    "unpinned_base_image",
+    "runs_as_root",
+    "has_healthcheck",
+    "has_dockerignore",
+    "workflow_count",
+    "workflow_has_tests",
+    "workflow_has_dependency_caching",
+    "migration_count",
+    "pending_migration_count",
+    "destructive_migration_count",
+    "recent_changed_file_count",
+    "infra_file_change_count",
+    "recent_commit_count"
+  ],
+  "categorical_features": [
+    "deployment_target"
+  ],
+  "label": "deployment_failed",
+  "group": "repository_id",
+  "failure_categories": [
+    "dependency",
+    "configuration",
+    "docker",
+    "ci_workflow",
+    "database_migration",
+    "test_build"
+  ]
+}

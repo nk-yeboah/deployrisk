@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import typer
@@ -14,6 +15,7 @@ from deployrisk.checks import CheckRunner
 from deployrisk.config import TargetEnvironment, load_config
 from deployrisk.explainers import ExplanationEngine
 from deployrisk.features.extractor import FeatureExtractor
+from deployrisk.models import generate_synthetic_dataset, predict_features, train_models
 from deployrisk.scanner.repository import RepositoryScanner
 from deployrisk.schemas import RiskLevel, ScanReport
 from deployrisk.storage import ScanHistoryStore
@@ -54,13 +56,15 @@ def _render_rich_report(report: ScanReport, feature_dict: dict[str, int] | None 
         RiskLevel.CRITICAL: "bold red",
     }
     color = color_map[report.risk_level]
+    predicted_category = report.predicted_category.value if report.predicted_category else "none"
 
     summary = (
         f"[{color}]Risk Score: {report.risk_score:.1f}/100 ({report.risk_level.value})[/{color}]\n"
         f"Target: [bold]{report.target}[/bold] | "
-        f"Confidence: [bold]{report.confidence.value}[/bold] (coverage {report.data_coverage:.0%})\n"
+        f"Confidence: [bold]{report.confidence.value}[/bold] "
+        f"(coverage {report.data_coverage:.0%})\n"
         f"Confidence Reason: {report.confidence_reason}\n"
-        f"Predicted Category: [bold]{report.predicted_category.value if report.predicted_category else 'none'}[/bold]\n"
+        f"Predicted Category: [bold]{predicted_category}[/bold]\n"
         f"[dim]{report.disclaimer}[/dim]"
     )
     console.print(Panel(summary, title=f"DeployRisk Scan ({report.scan_id})", expand=False))
@@ -127,6 +131,11 @@ def scan(
         "--db-path",
         help="Optional SQLite path for storing scan history.",
     ),
+    model_dir: Path | None = typer.Option(
+        None,
+        "--model-dir",
+        help="Optional trusted model directory; adds a separate ML assessment to JSON output.",
+    ),
 ) -> None:
     """Scan a local repository for probabilistic deployment risks.
 
@@ -142,9 +151,7 @@ def scan(
         config = config.model_copy(
             update={"storage": config.storage.model_copy(update={"db_path": db_path})}
         )
-    config = config.model_copy(
-        update={"scan": config.scan.model_copy(update={"target": target})}
-    )
+    config = config.model_copy(update={"scan": config.scan.model_copy(update={"target": target})})
 
     scanner = RepositoryScanner(config=config.scan)
     try:
@@ -158,7 +165,18 @@ def scan(
     report = ExplanationEngine().explain(check_results, snapshot, config)
 
     ScanHistoryStore(config.storage.db_path).save(report)
-    json_payload = report.model_dump_json(indent=2)
+    report_payload = report.model_dump(mode="json")
+    if model_dir is not None:
+        try:
+            ml_assessment = predict_features(
+                {**features.to_dict(), "deployment_target": target.value},
+                model_dir,
+            )
+        except (FileNotFoundError, ValueError, OSError) as exc:
+            console.print(f"[red]ML prediction error:[/red] {exc}")
+            raise typer.Exit(code=1) from exc
+        report_payload.update(ml_assessment)
+    json_payload = json.dumps(report_payload, indent=2)
 
     if output is not None:
         output.parent.mkdir(parents=True, exist_ok=True)
@@ -168,8 +186,71 @@ def scan(
         typer.echo(json_payload)
     else:
         _render_rich_report(report, features.to_dict())
+        if model_dir is not None:
+            console.print(
+                f"[cyan]ML failure probability:[/cyan] "
+                f"{ml_assessment['ml_failure_probability']:.1%} "
+                f"(model {ml_assessment['ml_model_version']})"
+            )
         if output is not None:
             console.print(f"[green]JSON report saved to {output}[/green]")
+
+
+@app.command("generate-synthetic-data")
+def generate_synthetic_data(
+    output: Path = typer.Option(
+        Path("data/synthetic_dataset.csv"),
+        "--output",
+        help="Path for the generated CSV dataset.",
+    ),
+    samples: int = typer.Option(2000, "--samples", min=1, help="Number of snapshots to generate."),
+    seed: int = typer.Option(42, "--seed", help="Random seed for reproducible generation."),
+    failure_rate: float = typer.Option(
+        0.35,
+        "--failure-rate",
+        min=0.001,
+        max=0.999,
+        help="Requested expected fraction of failed snapshots.",
+    ),
+    repositories: int = typer.Option(
+        400,
+        "--repositories",
+        min=1,
+        help="Number of distinct synthetic repositories.",
+    ),
+) -> None:
+    """Generate an explicitly synthetic dataset and reproducibility metadata."""
+    try:
+        frame, metadata_path = generate_synthetic_dataset(
+            output, samples, seed, failure_rate, repositories
+        )
+    except ValueError as exc:
+        console.print(f"[red]Dataset generation error:[/red] {exc}")
+        raise typer.Exit(code=2) from exc
+    console.print(
+        f"Generated {len(frame)} synthetic snapshots across "
+        f"{frame['repository_id'].nunique()} repositories: {output}"
+    )
+    console.print(f"Reproducibility metadata: {metadata_path}")
+
+
+@app.command()
+def train(
+    data: Path = typer.Option(
+        Path("data/synthetic_dataset.csv"), "--data", help="Training CSV path."
+    ),
+    output: Path = typer.Option(Path("models"), "--output", help="Model artifact directory."),
+) -> None:
+    """Train and evaluate group-aware baseline deployment-failure models."""
+    try:
+        report = train_models(data, output)
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        console.print(f"[red]Training error:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"Training complete. Selected model: {report['selected_model']}. "
+        f"Evaluation report: {output / 'evaluation_report.md'}"
+    )
 
 
 @app.command()

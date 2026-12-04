@@ -1,0 +1,10 @@
+{
+  "model_version": "deployrisk-baseline-1.0",
+  "created_at_utc": "2026-12-04T16:05:29.962846+00:00",
+  "dataset_sha256": "0009835264fb98d84788ad2cfc2ceaa777c0d46d450949df70ab117da1d68057",
+  "dataset_type": "synthetic",
+  "selected_model": "logistic_regression",
+  "feature_schema_version": "1.0",
+  "scikit_learn_version": "1.9.1",
+  "random_state": 42
+}

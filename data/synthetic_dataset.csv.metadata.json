@@ -1,0 +1,14 @@
+{
+  "dataset_type": "synthetic",
+  "synthetic": true,
+  "schema_version": "1.0",
+  "generator": "deployrisk.models.synthetic_generator",
+  "generator_version": "1.0.0",
+  "configuration": {
+    "samples": 500,
+    "seed": 42,
+    "requested_failure_rate": 0.35,
+    "repositories": 400
+  },
+  "dataset_sha256": "0009835264fb98d84788ad2cfc2ceaa777c0d46d450949df70ab117da1d68057"
+}
