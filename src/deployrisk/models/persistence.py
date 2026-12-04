@@ -56,7 +56,7 @@ def _artifact_path(model_dir: Path, filename: str) -> Path:
 
 def load_artifacts(
     model_dir: Path,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], Path]:
+) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Validate metadata and paths before loading a trusted joblib model artifact."""
     if model_dir.is_symlink():
         raise ValueError(f"Model directory must not be a symlink: {model_dir}")
@@ -118,4 +118,4 @@ def load_artifacts(
     category_model = bundle.get("category_model")
     if category_model is not None and not callable(getattr(category_model, "predict_proba", None)):
         raise ValueError("Model artifact does not contain a valid category predictor.")
-    return bundle, schema, metadata, model_path
+    return bundle, schema, metadata

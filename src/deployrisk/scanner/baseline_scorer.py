@@ -41,7 +41,9 @@ def build_baseline_scan_report(
                 check_id="DEP-UNPINNED",
                 title="Unpinned dependencies detected",
                 category=FailureCategory.DEPENDENCY,
-                severity=Severity.HIGH if features.unpinned_dependency_count >= 3 else Severity.MEDIUM,
+                severity=Severity.HIGH
+                if features.unpinned_dependency_count >= 3
+                else Severity.MEDIUM,
                 contribution=contrib,
                 explanation=(
                     f"Found {features.unpinned_dependency_count} dependency(ies) without version pins, "
@@ -294,8 +296,8 @@ def build_baseline_scan_report(
             )
         )
 
-    if features.pending_migration_count > 0:
-        contrib = min(20.0, features.pending_migration_count * 12.0)
+    if features.unapplied_or_risky_migration_count > 0:
+        contrib = min(20.0, features.unapplied_or_risky_migration_count * 12.0)
         factors.append(
             RiskFactor(
                 check_id="DB-PENDING-MIGRATION",
@@ -304,8 +306,8 @@ def build_baseline_scan_report(
                 severity=Severity.HIGH,
                 contribution=contrib,
                 explanation=(
-                    f"Detected {features.pending_migration_count} empty migration stub(s) or "
-                    "divergent Alembic revision head(s)."
+                    f"Detected {features.unapplied_or_risky_migration_count} migration file(s) with "
+                    "static revision-chain or rollback risks; database apply status is unknown."
                 ),
             )
         )
@@ -358,10 +360,14 @@ def build_baseline_scan_report(
     data_coverage = round(present_signals / 5.0, 2)
     if data_coverage >= 0.6:
         confidence = ConfidenceLevel.HIGH
-        confidence_reason = "Multiple deployment signal sources (deps, env, Docker, CI, migrations) were present."
+        confidence_reason = (
+            "Multiple deployment signal sources (deps, env, Docker, CI, migrations) were present."
+        )
     elif data_coverage >= 0.4:
         confidence = ConfidenceLevel.MEDIUM
-        confidence_reason = "Partial deployment signal coverage; some infrastructure files were absent."
+        confidence_reason = (
+            "Partial deployment signal coverage; some infrastructure files were absent."
+        )
     else:
         confidence = ConfidenceLevel.LOW
         confidence_reason = "Limited deployment configuration files found in repository."

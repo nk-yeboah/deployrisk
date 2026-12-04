@@ -34,6 +34,7 @@ from deployrisk.scanner.models import (
     RepositorySnapshot,
     WorkflowInfo,
 )
+from deployrisk.scanner.parsers import compute_risky_migration_file_count
 from deployrisk.schemas import FailureCategory
 
 _CATEGORY_TO_CHECK_CATEGORY = {
@@ -149,7 +150,7 @@ def _snapshot(rng: random.Random, target: str) -> RepositorySnapshot:
             dockerfiles=dockerfiles,
             workflows=workflows,
             migrations=migrations,
-            pending_migration_count=int(broken_migration),
+            risky_migration_file_count=compute_risky_migration_file_count(migrations),
         ),
     )
 
@@ -272,7 +273,7 @@ def generate_synthetic_dataset(
         "synthetic": True,
         "schema_version": SCHEMA_VERSION,
         "generator": "deployrisk.models.synthetic_generator",
-        "generator_version": "1.1.0",
+        "generator_version": "1.2.0",
         "configuration": {
             "samples": samples,
             "seed": seed,

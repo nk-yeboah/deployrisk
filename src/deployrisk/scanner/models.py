@@ -143,7 +143,7 @@ class ParsedRepoData(BaseModel):
     compose_files: list[ComposeInfo] = Field(default_factory=list)
     workflows: list[WorkflowInfo] = Field(default_factory=list)
     migrations: list[MigrationInfo] = Field(default_factory=list)
-    pending_migration_count: int = 0
+    risky_migration_file_count: int = 0
     has_alembic_setup: bool = False
     has_dockerignore: bool = False
 

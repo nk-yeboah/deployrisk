@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -162,7 +163,7 @@ def test_predictor_validates_features_and_predicts(tmp_path: Path) -> None:
     train_models(_dataset(tmp_path), model_dir)
     data = pd.read_csv(tmp_path / "synthetic.csv")
     features = data.loc[0, list(MODEL_FEATURES)].to_dict()
-    result = predict_features(features, model_dir)
+    result = predict_features(features, model_dir, data_coverage=1.0)
     assert 0.0 <= result["ml_failure_probability"] <= 1.0
     assert set(result["ml_category_probabilities"]) >= {
         "dependency",
@@ -172,14 +173,16 @@ def test_predictor_validates_features_and_predicts(tmp_path: Path) -> None:
     assert result["ml_model_version"]
     assert result["ml_enabled"] is True
     assert result["ml_predicted_failure"] is (result["ml_failure_probability"] >= 0.5)
-    assert "ml_confidence" in result
+    assert result["ml_confidence"] in {"LOW", "MEDIUM", "HIGH"}
+    assert result["ml_confidence"] != result["ml_failure_probability"]
+    assert len(result["ml_confidence_reason"]) > 30
     with pytest.raises(ValueError, match="missing"):
         incomplete = {key: value for key, value in features.items() if key != "has_lockfile"}
-        predict_features(incomplete, model_dir)
+        predict_features(incomplete, model_dir, data_coverage=1.0)
     with pytest.raises(ValueError, match="unexpected"):
-        predict_features({**features, "unknown": 1}, model_dir)
+        predict_features({**features, "unknown": 1}, model_dir, data_coverage=1.0)
     with pytest.raises(ValueError, match="finite numeric"):
-        predict_features({**features, "dependency_count": "many"}, model_dir)
+        predict_features({**features, "dependency_count": "many"}, model_dir, data_coverage=1.0)
 
 
 def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -> None:
@@ -241,15 +244,17 @@ def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -
         "ml_predicted_category",
         "ml_category_probabilities",
         "ml_confidence",
+        "ml_confidence_reason",
         "ml_feature_values",
-        "ml_model_path",
+        "ml_model_available",
         "ml_assessment_note",
     }
     assert expected_ml_fields.issubset(result)
     assert result["ml_enabled"] is True
     assert result["ml_predicted_failure"] is (result["ml_failure_probability"] >= 0.5)
-    assert result["ml_model_path"] == str((model_dir / "model.joblib").resolve())
+    assert result["ml_model_available"] is True
     assert "synthetic" in result["ml_assessment_note"].lower()
+    assert result["ml_confidence_reason"]
     assert result["risk_score"] == rule_payload["risk_score"]
     for key in (
         "risk_level",
@@ -259,6 +264,11 @@ def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -
         "recommendations",
     ):
         assert result[key] == rule_payload[key]
+    serialized = json.dumps(result)
+    assert "C:\\\\" not in serialized
+    assert "C:/" not in serialized
+    assert str(Path.home()) not in serialized
+    assert re.search(r"(?<![A-Za-z0-9])[A-Za-z]:[\\\\/]", serialized) is None
 
     clean = runner.invoke(
         app,
@@ -294,7 +304,9 @@ def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -
     assert "Failure probability:" in rich.stdout
     assert "Predicted outcome:" in rich.stdout
     assert "Confidence:" in rich.stdout
-    assert "synthetic training distribution" in rich.stdout
+    rich_text = " ".join(rich.stdout.split()).lower()
+    assert "synthetic training distribution" in rich_text
+    assert "not a guarantee" in rich_text
 
     missing_dir = runner.invoke(
         app,

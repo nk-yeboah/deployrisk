@@ -34,6 +34,16 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _safe_report_repo_path(repo_path: str) -> str:
+    """Keep local scan output paths relative and free of workstation directories."""
+    resolved_repo = Path(repo_path).resolve()
+    resolved_cwd = Path.cwd().resolve()
+    try:
+        return resolved_repo.relative_to(resolved_cwd).as_posix() or "."
+    except ValueError:
+        return resolved_repo.name or "repository"
+
+
 @app.callback()
 def main(
     version: bool = typer.Option(
@@ -108,10 +118,6 @@ def _render_rich_report(
         )
 
     if ml_assessment is not None:
-        confidence = ml_assessment["ml_confidence"]
-        confidence_label = (
-            "HIGH" if confidence >= 0.85 else "MEDIUM" if confidence >= 0.65 else "LOW"
-        )
         predicted_category = ml_assessment["ml_predicted_category"] or "none"
         outcome = "FAILURE" if ml_assessment["ml_predicted_failure"] else "SUCCESS"
         console.print(
@@ -122,8 +128,9 @@ def _render_rich_report(
                         f"Predicted outcome: {outcome}",
                         f"Predicted category: {predicted_category}",
                         f"Model: {ml_assessment['ml_model_version']}",
-                        f"Confidence: {confidence_label}",
-                        f"[dim]{ml_assessment['ml_assessment_note']}[/dim]",
+                        f"Confidence: {ml_assessment['ml_confidence']}",
+                        ml_assessment["ml_confidence_reason"],
+                        "[dim]Synthetic training distribution; not a guarantee.[/dim]",
                     ]
                 ),
                 title="ML assessment",
@@ -205,6 +212,7 @@ def scan(
             ml_assessment = predict_features(
                 {**features.to_dict(), "deployment_target": target.value},
                 model_dir,
+                report.data_coverage,
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
             typer.echo(f"ML assessment error: {exc}", err=True)
@@ -212,6 +220,7 @@ def scan(
         report_payload = ScanReport.model_validate({**report_payload, **ml_assessment}).model_dump(
             mode="json"
         )
+        report_payload["repo_path"] = _safe_report_repo_path(report.repo_path)
     else:
         for field in (
             "ml_enabled",
@@ -221,11 +230,13 @@ def scan(
             "ml_predicted_category",
             "ml_category_probabilities",
             "ml_confidence",
+            "ml_confidence_reason",
             "ml_feature_values",
-            "ml_model_path",
+            "ml_model_available",
             "ml_assessment_note",
         ):
             report_payload.pop(field, None)
+        report_payload["repo_path"] = _safe_report_repo_path(report.repo_path)
     json_payload = json.dumps(report_payload, indent=2)
 
     if output is not None:

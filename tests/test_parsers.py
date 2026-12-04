@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from deployrisk.scanner.parsers import (
-    compute_pending_migrations,
+    compute_risky_migration_file_count,
     parse_alembic_migration,
     parse_docker_compose,
     parse_dockerfile,
@@ -29,7 +29,11 @@ def test_parse_requirements_txt_valid_and_malformed() -> None:
     deps = parse_requirements_txt(content, "requirements.txt", warnings)
     names = {d.name: d for d in deps}
 
-    assert "fastapi" in names and not names["fastapi"].is_unpinned and not names["fastapi"].is_broad_constraint
+    assert (
+        "fastapi" in names
+        and not names["fastapi"].is_unpinned
+        and not names["fastapi"].is_broad_constraint
+    )
     assert "uvicorn" in names and names["uvicorn"].is_broad_constraint
     assert "requests" in names and names["requests"].is_unpinned
     assert len(warnings) == 1
@@ -101,6 +105,7 @@ def test_parse_env_example_masks_secrets_and_flags_debug() -> None:
     assert "super_secret_do_not_expose" not in repr(by_name["SECRET_KEY"])
     assert by_name["DATABASE_URL"].is_empty_default is True
     assert by_name["DEBUG"].is_insecure_default is True
+    assert by_name["DEBUG"].insecure_reason == "DEBUG defaults to enabled (true) in .env.example"
     assert len(warnings) == 1
     assert parse_env_example("") == []
 
@@ -114,12 +119,7 @@ def test_parse_dockerfile_risky_vs_hardened() -> None:
     assert r_info.copy_all_detected is True
     assert r_info.risk_count >= 4
 
-    hardened = (
-        "FROM python:3.12.7-slim\n"
-        "USER appuser\n"
-        "HEALTHCHECK CMD exit 0\n"
-        "COPY src/ ./src/\n"
-    )
+    hardened = "FROM python:3.12.7-slim\nUSER appuser\nHEALTHCHECK CMD exit 0\nCOPY src/ ./src/\n"
     h_info = parse_dockerfile(hardened, has_dockerignore=True)
     assert h_info.unpinned_base_images == []
     assert h_info.runs_as_root is False
@@ -182,7 +182,7 @@ def test_parse_workflow_yml_valid_and_malformed() -> None:
 
 
 def test_parse_alembic_migration_ast_never_executes_and_detects_destructive() -> None:
-    content = '''
+    content = """
 raise RuntimeError("Should never execute during static scan!")
 revision = "abc123"
 down_revision = "0001"
@@ -190,7 +190,7 @@ down_revision = "0001"
 def upgrade():
     op.drop_table("old_users")
     op.execute("TRUNCATE TABLE audit_log")
-'''
+"""
     mig = parse_alembic_migration(content, "alembic/versions/abc123.py")
     assert mig.is_valid
     assert mig.revision == "abc123"
@@ -202,7 +202,7 @@ def upgrade():
     stub_mig = parse_alembic_migration(stub, "alembic/versions/def456.py")
     assert stub_mig.is_empty_upgrade is True
     # Empty migration file alone must not trigger a pending-migration finding
-    assert compute_pending_migrations([stub_mig]) == 0
+    assert compute_risky_migration_file_count([stub_mig]) == 0
 
     clean_with_downgrade = (
         'revision = "0001"\ndown_revision = None\n'
@@ -211,8 +211,17 @@ def upgrade():
     )
     clean_mig = parse_alembic_migration(clean_with_downgrade, "alembic/versions/0001.py")
     assert clean_mig.destructive_operations == []
-    assert compute_pending_migrations([clean_mig]) == 0
+    assert compute_risky_migration_file_count([clean_mig]) == 0
 
     warnings: list[str] = []
     assert not parse_alembic_migration("def broken(:", "bad.py", warnings).is_valid
     assert len(warnings) == 1
+
+
+def test_risky_migration_count_is_distinct_files_not_issue_count() -> None:
+    migration = parse_alembic_migration(
+        'revision = "0002"\ndown_revision = "missing"\n'
+        "def upgrade():\n    op.drop_table('old')\n",
+        "alembic/versions/0002.py",
+    )
+    assert compute_risky_migration_file_count([migration, migration]) == 1

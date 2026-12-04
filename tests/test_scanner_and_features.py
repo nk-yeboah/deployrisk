@@ -9,12 +9,21 @@ import pytest
 from deployrisk.config import ScanConfig
 from deployrisk.features import FEATURE_NAMES, FeatureExtractor
 from deployrisk.scanner import RepositoryScanner
+from deployrisk.scanner.models import MigrationInfo, ParsedRepoData, RepositorySnapshot
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
 def test_scanner_ignores_excluded_directories(tmp_path: Path) -> None:
-    for ignored in (".git", ".venv", "node_modules", "__pycache__", "dist", "build", ".pytest_cache"):
+    for ignored in (
+        ".git",
+        ".venv",
+        "node_modules",
+        "__pycache__",
+        "dist",
+        "build",
+        ".pytest_cache",
+    ):
         d = tmp_path / ignored
         d.mkdir()
         (d / "ignored_file.py").write_text("x = 1\n", encoding="utf-8")
@@ -69,7 +78,7 @@ def test_clean_fastapi_fixture_features() -> None:
     assert f_dict["workflow_has_tests"] == 1
     assert f_dict["workflow_has_dependency_caching"] == 1
     assert f_dict["migration_count"] == 1
-    assert f_dict["pending_migration_count"] == 0
+    assert f_dict["unapplied_or_risky_migration_count"] == 0
     assert f_dict["destructive_migration_count"] == 0
 
 
@@ -91,5 +100,28 @@ def test_risky_app_fixture_features() -> None:
     assert f_dict["workflow_has_tests"] == 0
     assert f_dict["workflow_has_dependency_caching"] == 0
     assert f_dict["migration_count"] == 2
-    assert f_dict["pending_migration_count"] >= 1
+    assert f_dict["unapplied_or_risky_migration_count"] >= 1
+    assert f_dict["unapplied_or_risky_migration_count"] <= f_dict["migration_count"]
     assert f_dict["destructive_migration_count"] == 1
+
+
+def test_migration_features_count_distinct_files_once() -> None:
+    migration = MigrationInfo(
+        file_path="alembic/versions/0002.py",
+        revision="0002",
+        down_revision="missing",
+        has_upgrade=True,
+        has_downgrade=False,
+        destructive_operations=["op.drop_table"],
+    )
+    snapshot = RepositorySnapshot(
+        repo_path="synthetic://fixture",
+        parsed=ParsedRepoData(
+            migrations=[migration, migration],
+            risky_migration_file_count=1,
+        ),
+    )
+    features = FeatureExtractor().extract(snapshot).to_dict()
+    assert features["migration_count"] == 1
+    assert features["unapplied_or_risky_migration_count"] == 1
+    assert features["destructive_migration_count"] == 1

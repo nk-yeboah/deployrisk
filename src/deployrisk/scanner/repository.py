@@ -14,7 +14,7 @@ from deployrisk.scanner.models import (
     ScannedFile,
 )
 from deployrisk.scanner.parsers import (
-    compute_pending_migrations,
+    compute_risky_migration_file_count,
     is_alembic_migration_path,
     parse_alembic_migration,
     parse_docker_compose,
@@ -195,7 +195,7 @@ class RepositoryScanner:
 
         parsed.has_dockerignore = has_dockerignore
         parsed.compose_env_vars = sorted(set(parsed.compose_env_vars))
-        parsed.pending_migration_count = compute_pending_migrations(parsed.migrations)
+        parsed.risky_migration_file_count = compute_risky_migration_file_count(parsed.migrations)
 
         git_metadata = extract_git_metadata(root, max_commits=self.config.max_commits)
 

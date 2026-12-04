@@ -22,7 +22,7 @@ FEATURE_NAMES: tuple[str, ...] = (
     "workflow_has_tests",
     "workflow_has_dependency_caching",
     "migration_count",
-    "pending_migration_count",
+    "unapplied_or_risky_migration_count",
     "destructive_migration_count",
     "recent_changed_file_count",
     "infra_file_change_count",
@@ -48,7 +48,14 @@ class FeatureSet(BaseModel):
     workflow_has_tests: int = Field(default=0, ge=0, le=1)
     workflow_has_dependency_caching: int = Field(default=0, ge=0, le=1)
     migration_count: int = Field(default=0, ge=0)
-    pending_migration_count: int = Field(default=0, ge=0)
+    unapplied_or_risky_migration_count: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Distinct migration files with static chain/rollback risks. Actual unapplied "
+            "status cannot be known without database state."
+        ),
+    )
     destructive_migration_count: int = Field(default=0, ge=0)
     recent_changed_file_count: int = Field(default=0, ge=0)
     infra_file_change_count: int = Field(default=0, ge=0)
@@ -79,11 +86,9 @@ class FeatureExtractor:
 
         # Variables declared in .env.example with empty defaults not supplied by compose
         missing_from_env_example = sum(
-            1
-            for e in parsed.env_vars
-            if e.is_empty_default and e.name not in compose_env_names
+            1 for e in parsed.env_vars if e.is_empty_default and e.name not in compose_env_names
         )
-        # Variables referenced in compose but undocumented in .env.example (when .env.example exists)
+        # Compose variables undocumented by an existing .env.example
         undocumented_in_example = (
             len(compose_env_names - env_names) if parsed.env_vars and compose_env_names else 0
         )
@@ -93,7 +98,9 @@ class FeatureExtractor:
         dockerfile_risk_count = sum(df.risk_count for df in dockerfiles)
         unpinned_base_image = 1 if any(df.unpinned_base_images for df in dockerfiles) else 0
         runs_as_root = 1 if any(df.runs_as_root and df.base_images for df in dockerfiles) else 0
-        has_healthcheck = 1 if (dockerfiles and all(df.has_healthcheck for df in dockerfiles)) else 0
+        has_healthcheck = (
+            1 if (dockerfiles and all(df.has_healthcheck for df in dockerfiles)) else 0
+        )
         has_dockerignore = 1 if snapshot.has_dockerignore else 0
 
         valid_workflows = [wf for wf in parsed.workflows if wf.is_valid]
@@ -101,10 +108,14 @@ class FeatureExtractor:
         workflow_has_tests = 1 if any(wf.has_test_job for wf in valid_workflows) else 0
         workflow_has_caching = 1 if any(wf.has_dependency_caching for wf in valid_workflows) else 0
 
-        migration_count = len(parsed.migrations)
-        pending_migration_count = parsed.pending_migration_count
-        destructive_migration_count = sum(
-            1 for m in parsed.migrations if m.destructive_operations
+        migration_count = len({migration.file_path for migration in parsed.migrations})
+        unapplied_or_risky_migration_count = min(migration_count, parsed.risky_migration_file_count)
+        destructive_migration_count = len(
+            {
+                migration.file_path
+                for migration in parsed.migrations
+                if migration.destructive_operations
+            }
         )
 
         recent_changed_file_count = len(snapshot.git_metadata.recent_changed_files)
@@ -127,7 +138,7 @@ class FeatureExtractor:
             workflow_has_tests=workflow_has_tests,
             workflow_has_dependency_caching=workflow_has_caching,
             migration_count=migration_count,
-            pending_migration_count=pending_migration_count,
+            unapplied_or_risky_migration_count=unapplied_or_risky_migration_count,
             destructive_migration_count=destructive_migration_count,
             recent_changed_file_count=recent_changed_file_count,
             infra_file_change_count=infra_file_change_count,

@@ -51,8 +51,15 @@ def test_dependency_checks_trigger_and_pass() -> None:
         repo_path=".",
         parsed=ParsedRepoData(
             dependencies=[
-                DependencySpec(name="requests", specifier="", source_file="requirements.txt", is_unpinned=True),
-                DependencySpec(name="fastapi", specifier=">=0.111", source_file="requirements.txt", is_broad_constraint=True),
+                DependencySpec(
+                    name="requests", specifier="", source_file="requirements.txt", is_unpinned=True
+                ),
+                DependencySpec(
+                    name="fastapi",
+                    specifier=">=0.111",
+                    source_file="requirements.txt",
+                    is_broad_constraint=True,
+                ),
                 DependencySpec(name="pydantic", specifier="<2.0", source_file="requirements.txt"),
             ],
             lockfiles=[],
@@ -67,10 +74,16 @@ def test_dependency_checks_trigger_and_pass() -> None:
         repo_path=".",
         parsed=ParsedRepoData(
             dependencies=[
-                DependencySpec(name="fastapi", specifier=">=0.111,<1.0", source_file="requirements.txt"),
-                DependencySpec(name="pydantic", specifier=">=2.7,<3.0", source_file="requirements.txt"),
+                DependencySpec(
+                    name="fastapi", specifier=">=0.111,<1.0", source_file="requirements.txt"
+                ),
+                DependencySpec(
+                    name="pydantic", specifier=">=2.7,<3.0", source_file="requirements.txt"
+                ),
             ],
-            lockfiles=[LockfileInfo(file_path="uv.lock", lock_type="uv", package_count=2, is_valid=True)],
+            lockfiles=[
+                LockfileInfo(file_path="uv.lock", lock_type="uv", package_count=2, is_valid=True)
+            ],
         ),
     )
     assert UnpinnedDependenciesCheck().evaluate(clean_snap, cfg) == []
@@ -101,7 +114,14 @@ def test_config_checks_trigger_pass_and_mask_secrets(tmp_path: Path) -> None:
     clean_snap = RepositorySnapshot(
         repo_path=".",
         parsed=ParsedRepoData(
-            env_vars=[EnvVarSpec(name="APP_ENV", has_default=True, is_empty_default=False, source_file=".env.example")]
+            env_vars=[
+                EnvVarSpec(
+                    name="APP_ENV",
+                    has_default=True,
+                    is_empty_default=False,
+                    source_file=".env.example",
+                )
+            ]
         ),
     )
     assert MissingEnvVarsCheck().evaluate(clean_snap, prod_cfg) == []
@@ -124,7 +144,9 @@ def test_docker_checks_trigger_and_pass() -> None:
                     copy_all_detected=True,
                 )
             ],
-            compose_files=[ComposeInfo(file_path="docker-compose.yml", unpinned_images=["redis:latest"])],
+            compose_files=[
+                ComposeInfo(file_path="docker-compose.yml", unpinned_images=["redis:latest"])
+            ],
         ),
     )
     assert UnpinnedBaseImageCheck().evaluate(risky_snap, cfg)
@@ -217,7 +239,7 @@ def test_migration_and_git_checks_trigger_and_pass() -> None:
                     is_valid=True,
                 )
             ],
-            pending_migration_count=1,
+            risky_migration_file_count=1,
         ),
         git_metadata=GitMetadata(
             is_git_repo=True,
@@ -243,7 +265,7 @@ def test_migration_and_git_checks_trigger_and_pass() -> None:
                     is_valid=True,
                 )
             ],
-            pending_migration_count=0,
+            risky_migration_file_count=0,
         ),
         git_metadata=GitMetadata(
             is_git_repo=True,

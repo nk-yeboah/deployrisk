@@ -1,9 +1,9 @@
 {
   "dataset_type": "synthetic",
   "synthetic": true,
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "generator": "deployrisk.models.synthetic_generator",
-  "generator_version": "1.1.0",
+  "generator_version": "1.2.0",
   "configuration": {
     "samples": 5000,
     "seed": 42,
@@ -19,5 +19,5 @@
     "database_migration",
     "test_build"
   ],
-  "dataset_sha256": "ce5ec3988deb8305ff599056b3fc100f4e32db40c5220eac3914b6794f6ba7cb"
+  "dataset_sha256": "f1503e36f4cc6e4cf853134bce5018dcc85bb877a04065b7e84fb3ca64b853eb"
 }

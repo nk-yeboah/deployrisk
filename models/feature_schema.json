@@ -1,5 +1,5 @@
 {
-  "schema_version": "1.0",
+  "schema_version": "1.1",
   "dataset_type": "synthetic",
   "model_features": [
     "dependency_count",
@@ -17,7 +17,7 @@
     "workflow_has_tests",
     "workflow_has_dependency_caching",
     "migration_count",
-    "pending_migration_count",
+    "unapplied_or_risky_migration_count",
     "destructive_migration_count",
     "recent_changed_file_count",
     "infra_file_change_count",
@@ -40,7 +40,7 @@
     "workflow_has_tests",
     "workflow_has_dependency_caching",
     "migration_count",
-    "pending_migration_count",
+    "unapplied_or_risky_migration_count",
     "destructive_migration_count",
     "recent_changed_file_count",
     "infra_file_change_count",

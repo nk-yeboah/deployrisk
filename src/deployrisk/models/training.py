@@ -35,7 +35,7 @@ from deployrisk.models.dataset import (
 from deployrisk.models.evaluation import binary_metrics, category_metrics, render_markdown_report
 from deployrisk.models.persistence import save_artifacts
 
-MODEL_VERSION = "deployrisk-baseline-1.1"
+MODEL_VERSION = "deployrisk-baseline-1.2"
 RANDOM_STATE = 42
 MIN_CATEGORY_EXAMPLES_PER_SPLIT = 20
 

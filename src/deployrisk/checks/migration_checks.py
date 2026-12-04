@@ -53,8 +53,8 @@ class PendingMigrationCheck:
     check_id = "DB-002"
 
     def evaluate(self, snapshot: RepositorySnapshot, config: DeployRiskConfig) -> list[CheckResult]:
-        pending_count = snapshot.parsed.pending_migration_count
-        if pending_count <= 0:
+        risky_file_count = snapshot.parsed.risky_migration_file_count
+        if risky_file_count <= 0:
             return []
 
         valid = [m for m in snapshot.parsed.migrations if m.is_valid]
@@ -68,9 +68,7 @@ class PendingMigrationCheck:
         if len(with_rev) >= 2:
             heads = [m for m in with_rev if m.revision not in referenced_parents]
             if len(heads) > 1:
-                head_desc = ", ".join(
-                    f"{h.file_path} (revision={h.revision})" for h in heads[:3]
-                )
+                head_desc = ", ".join(f"{h.file_path} (revision={h.revision})" for h in heads[:3])
                 evidence.append(f"Multiple Alembic heads detected: {head_desc}")
                 primary_file = heads[0].file_path
 
@@ -83,7 +81,11 @@ class PendingMigrationCheck:
                     primary_file = primary_file or m.file_path
 
         for m in valid:
-            if m.has_upgrade and not m.is_empty_upgrade and (not m.has_downgrade or m.is_empty_downgrade):
+            if (
+                m.has_upgrade
+                and not m.is_empty_upgrade
+                and (not m.has_downgrade or m.is_empty_downgrade)
+            ):
                 evidence.append(
                     f"Missing or empty downgrade() rollback in {m.file_path} "
                     f"(revision={m.revision or 'unknown'})"
@@ -93,7 +95,7 @@ class PendingMigrationCheck:
         if not evidence:
             return []
 
-        weight = min(20.0, 10.0 + pending_count * 4.0)
+        weight = min(20.0, 10.0 + risky_file_count * 4.0)
         return [
             CheckResult(
                 id=self.check_id,

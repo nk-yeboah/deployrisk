@@ -8,7 +8,7 @@ import pandas as pd
 
 from deployrisk.features.extractor import FEATURE_NAMES
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 DATASET_TYPE = "synthetic"
 TARGETS = ("development", "staging", "production")
 FAILURE_CATEGORIES = (

@@ -6,7 +6,6 @@ import ast
 import re
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import yaml
 
@@ -58,7 +57,9 @@ def parse_requirements_txt(
         line = raw_line.split("#", 1)[0].strip()
         if not line:
             continue
-        if line.startswith(("-r", "--requirement", "-c", "--constraint", "--index-url", "--extra-index-url")):
+        if line.startswith(
+            ("-r", "--requirement", "-c", "--constraint", "--index-url", "--extra-index-url")
+        ):
             continue
         if line.startswith(("-e", "--editable")):
             specs.append(
@@ -159,7 +160,13 @@ def parse_pyproject_toml(
         for name, raw_spec in poetry_deps.items():
             if str(name).lower() == "python":
                 continue
-            spec_str = raw_spec if isinstance(raw_spec, str) else str(raw_spec.get("version", "")) if isinstance(raw_spec, dict) else ""
+            spec_str = (
+                raw_spec
+                if isinstance(raw_spec, str)
+                else str(raw_spec.get("version", ""))
+                if isinstance(raw_spec, dict)
+                else ""
+            )
             is_unpinned, is_broad = _classify_constraint(spec_str)
             specs.append(
                 DependencySpec(
@@ -231,7 +238,7 @@ def parse_env_example(
         if not line or line.startswith("#"):
             continue
         if line.startswith("export "):
-            line = line[len("export "):].strip()
+            line = line[len("export ") :].strip()
         if "=" not in line:
             if warnings is not None:
                 warnings.append(f"{source_file}:{line_no}: expected KEY=VALUE format.")
@@ -245,9 +252,12 @@ def parse_env_example(
         is_empty = not has_default
         is_insecure = False
         insecure_reason: str | None = None
-        if name.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"} and val.lower() in _INSECURE_ENV_TRUE:
+        if (
+            name.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"}
+            and val.lower() in _INSECURE_ENV_TRUE
+        ):
             is_insecure = True
-            insecure_reason = f"{name} defaults to enabled ({val.lower()}) in {source_file}."
+            insecure_reason = f"{name} defaults to enabled ({val.lower()}) in {source_file}"
         env_vars.append(
             EnvVarSpec(
                 name=name,
@@ -383,7 +393,10 @@ def parse_docker_compose(
             for k, v in env.items():
                 key_str = str(k)
                 env_vars.append(key_str)
-                if key_str.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"} and str(v).lower() in _INSECURE_ENV_TRUE:
+                if (
+                    key_str.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"}
+                    and str(v).lower() in _INSECURE_ENV_TRUE
+                ):
                     insecure_env_vars.append(key_str)
         elif isinstance(env, list):
             for entry in env:
@@ -393,7 +406,10 @@ def parse_docker_compose(
                         env_vars.append(k)
                         if "=" in entry:
                             val = entry.split("=", 1)[1].strip().lower()
-                            if k.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"} and val in _INSECURE_ENV_TRUE:
+                            if (
+                                k.upper() in {"DEBUG", "FLASK_DEBUG", "DJANGO_DEBUG"}
+                                and val in _INSECURE_ENV_TRUE
+                            ):
                                 insecure_env_vars.append(k)
 
     return ComposeInfo(
@@ -468,7 +484,10 @@ def parse_workflow_yml(
             if not isinstance(with_cfg, dict):
                 with_cfg = {}
 
-            if any(tok in run_cmd for tok in ("pytest", "unittest", "tox", "nox")) or "test" in step_name:
+            if (
+                any(tok in run_cmd for tok in ("pytest", "unittest", "tox", "nox"))
+                or "test" in step_name
+            ):
                 has_test_job = True
             if "actions/cache" in uses or "cache" in with_cfg or "enable-cache" in with_cfg:
                 has_caching = True
@@ -476,7 +495,9 @@ def parse_workflow_yml(
                 py_ver = str(with_cfg["python-version"]).strip()
                 if py_ver and py_ver.lower() not in {"3.x", "latest"}:
                     has_python_pin = True
-            if any(tok in run_cmd for tok in ("deploy", "kubectl apply", "helm upgrade", "docker push")):
+            if any(
+                tok in run_cmd for tok in ("deploy", "kubectl apply", "helm upgrade", "docker push")
+            ):
                 is_deploy_job = True
 
         if is_deploy_job and not has_env_protection:
@@ -526,9 +547,14 @@ def parse_alembic_migration(
 
     def _is_empty_body(stmts: list[ast.stmt]) -> bool:
         non_pass = [
-            stmt for stmt in stmts
+            stmt
+            for stmt in stmts
             if not isinstance(stmt, ast.Pass)
-            and not (isinstance(stmt, ast.Expr) and isinstance(stmt.value, ast.Constant) and isinstance(stmt.value.value, str))
+            and not (
+                isinstance(stmt, ast.Expr)
+                and isinstance(stmt.value, ast.Constant)
+                and isinstance(stmt.value.value, str)
+            )
         ]
         return len(non_pass) == 0
 
@@ -581,36 +607,42 @@ def parse_alembic_migration(
     )
 
 
-def compute_pending_migrations(migrations: list[MigrationInfo]) -> int:
-    """Detect broken revision chains, branched heads, or missing downgrade paths.
+def compute_risky_migration_file_count(migrations: list[MigrationInfo]) -> int:
+    """Count distinct files with static chain or rollback risks.
 
-    Does NOT treat an isolated empty `upgrade()` file as a pending migration by itself.
+    This does not determine whether a migration has been applied to a database.
     """
-    valid = [m for m in migrations if m.is_valid]
-    if not valid:
-        return 0
+    valid_by_path = {
+        migration.file_path: migration for migration in migrations if migration.is_valid
+    }
+    valid = list(valid_by_path.values())
+    with_rev = [migration for migration in valid if migration.revision]
+    all_revisions = {migration.revision for migration in with_rev}
+    referenced_parents = {
+        migration.down_revision for migration in with_rev if migration.down_revision
+    }
+    risky_paths: set[str] = set()
 
-    with_rev = [m for m in valid if m.revision]
-    all_revisions = {m.revision for m in with_rev}
-    referenced_parents = {m.down_revision for m in with_rev if m.down_revision}
-
-    extra_heads = 0
-    broken_links = 0
     if len(with_rev) >= 2:
-        heads = [m for m in with_rev if m.revision not in referenced_parents]
-        extra_heads = max(0, len(heads) - 1)
-        broken_links = sum(
-            1
-            for m in with_rev
-            if m.down_revision is not None and m.down_revision not in all_revisions
+        heads = sorted(
+            (migration for migration in with_rev if migration.revision not in referenced_parents),
+            key=lambda migration: migration.file_path,
+        )
+        risky_paths.update(migration.file_path for migration in heads[1:])
+        risky_paths.update(
+            migration.file_path
+            for migration in with_rev
+            if migration.down_revision is not None and migration.down_revision not in all_revisions
         )
 
-    missing_downgrade = sum(
-        1
-        for m in valid
-        if m.has_upgrade and not m.is_empty_upgrade and (not m.has_downgrade or m.is_empty_downgrade)
+    risky_paths.update(
+        migration.file_path
+        for migration in valid
+        if migration.has_upgrade
+        and not migration.is_empty_upgrade
+        and (not migration.has_downgrade or migration.is_empty_downgrade)
     )
-    return extra_heads + broken_links + missing_downgrade
+    return min(len(valid_by_path), len(risky_paths))
 
 
 def is_alembic_migration_path(rel_path: Path) -> bool:

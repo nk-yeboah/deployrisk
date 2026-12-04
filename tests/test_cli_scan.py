@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from typer.testing import CliRunner
@@ -72,7 +73,33 @@ def test_cli_scan_each_fixture_path_succeeds(tmp_path: Path) -> None:
         )
         assert result.exit_code == 0, f"Failed scanning {fixture_dir}: {result.stdout}"
         report = ScanReport.model_validate_json(result.stdout)
-        assert report.repo_path == str(fixture_dir.resolve())
+        assert report.repo_path == fixture_dir.resolve().relative_to(Path.cwd()).as_posix()
+        payload = json.loads(result.stdout)
+        assert not any(key.startswith("ml_") for key in payload)
+        assert "C:\\\\" not in result.stdout
+        assert "C:/" not in result.stdout
+        assert str(Path.home()) not in result.stdout
+
+
+def test_cli_scan_debug_explanation_has_clean_punctuation(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "scan",
+            str(FIXTURES_DIR / "risky_app"),
+            "--format",
+            "json",
+            "--db-path",
+            str(tmp_path / "history.db"),
+        ],
+    )
+    assert result.exit_code == 0
+    report = ScanReport.model_validate_json(result.stdout)
+    debug_factor = next(
+        factor for factor in report.top_risk_factors if factor.check_id == "CFG-002"
+    )
+    assert "DEBUG defaults to enabled (true) in .env.example." in debug_factor.explanation
+    assert ".env.example.." not in debug_factor.explanation
 
 
 def test_cli_explain_saved_scan_and_missing_id(tmp_path: Path) -> None:
