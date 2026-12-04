@@ -58,14 +58,17 @@ Reference: [security.md](security.md).
 
 Most recent local verification for this submission:
 
-- `pytest -q`: 78 passed.
+- `pytest -q`: 79 passed.
 - `python -m compileall -q src tests`: passed.
 - Requested Ruff checks: passed.
 - Clean, risky, and ML-enabled fixture CLI scans: passed.
-- Docker image build/container health: **not verified** (base-image download stalled during the Docker slice).
+- Dockerfile, `.dockerignore`, and `docker-compose.yml` are configured; Docker Compose configuration was validated.
+- Docker Hub access and retrieval of the pinned Python base image were verified.
+- The Docker build reached dependency installation; PyPI downloads encountered unstable network conditions and the build timed out after 900 seconds.
+- Full Docker image build and container runtime `/health` check: **not verified**. The [smoke-test script](../scripts/docker_smoke_test.py) performs both when a stable network is available.
 - GitHub-hosted workflow: **not executed**.
 
-Update these lines if a later verification run changes the results. Static tests of Docker and workflow configuration are not runtime verification.
+If PyPI access is unreliable, an optional local wheelhouse can be used with pip's `--no-index` and `--find-links` options; no wheelhouse is committed. Update these lines if a later verification run changes the results. Static tests of Docker and workflow configuration are not runtime verification.
 
 ## Demo instructions
 
@@ -77,7 +80,7 @@ Follow the 5–10 minute [demo script](demo_script.md), including the clean/risk
 - Group splitting does not establish temporal, organization, framework, or production generalization.
 - Category prediction is weak in the reported synthetic evaluation.
 - Static analysis cannot verify runtime state, deployed configuration, or service health.
-- Docker runtime and GitHub-hosted workflow execution have not been verified.
+- Full Docker image build and container runtime health remain unverified due to PyPI network timeouts; GitHub-hosted workflow execution has not been verified.
 
 ## Future work
 

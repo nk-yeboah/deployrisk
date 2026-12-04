@@ -174,13 +174,17 @@ docker compose up --build
 
 The API is bound to loopback port 8000 by default. Set `DEPLOYRISK_API_PORT` to choose another host port. Compose persists SQLite history in a named volume and mounts `./models` read-only; model artifacts are not copied into the image. Configure settings using a local `.env` file or environment variables. Do not commit secrets.
 
-The image is pinned, runs as a non-root user, and has a `/health` health check. Docker image build and container health were **not verified** in the preceding Docker slice because the base-image download stalled. Do not treat the configuration as runtime-tested. To run the available check when Docker is working:
+The `Dockerfile`, `.dockerignore`, and `docker-compose.yml` are configured, and the Docker Compose configuration was validated. Docker Hub access and retrieval of the pinned Python base image were verified. The Docker build reached dependency installation, but downloads from PyPI encountered unstable network conditions (including transient SSL/DNS errors) and the build timed out after 900 seconds. The full image build and container runtime `/health` check remain **unverified**; do not infer that the image was built or the health check passed.
 
 ```bash
 python scripts/docker_smoke_test.py
 ```
 
-The smoke test exits with code 77 when Docker or its daemon is unavailable.
+The smoke-test script is available and performs the full image build, starts a temporary container, and checks `/health` when a stable network is available. It exits with code 77 when Docker or its daemon is unavailable.
+
+### Offline Docker build (optional)
+
+If PyPI access is unreliable, prepare a local wheelhouse containing the project dependencies and use pip's `--no-index` and `--find-links` options to install/build from those local wheels. The wheelhouse must be compatible with the image's Python version and platform. This is an operator-side workaround; this repository does not include or commit a wheelhouse, and the Dockerfile is unchanged for this option.
 
 ## GitHub Action
 

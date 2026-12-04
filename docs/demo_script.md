@@ -1,6 +1,6 @@
 # DeployRisk demonstration script (5–10 minutes)
 
-This walkthrough uses the committed clean and risky fixtures, local API, synthetic model artifacts, and example pull-request workflow. It does not deploy to infrastructure. The Docker image and GitHub workflow have not been runtime-verified; describe their configuration and expected behavior rather than claiming a successful remote run.
+This walkthrough uses the committed clean and risky fixtures, local API, synthetic model artifacts, and example pull-request workflow. It does not deploy to infrastructure. The Docker configuration and Compose file are in place, and Compose configuration was validated. Docker Hub access and retrieval of the pinned Python base image were verified. The build reached dependency installation, where PyPI downloads encountered unstable network conditions and timed out after 900 seconds; the full image build and container `/health` check remain unverified. The GitHub workflow has not been runtime-verified; describe configured behavior rather than claiming a successful remote run.
 
 ## 1. Introduce the problem (about 1 minute)
 
@@ -94,7 +94,9 @@ The archive endpoint accepts `.zip` and `.tar.gz`; it enforces request/upload an
 
 Open [the example workflow](../.github/workflows/deployrisk.yml) and [the reusable action](../.github/actions/deployrisk/action.yml). Explain that tests run first; then the scan job checks out PR source separately from the trusted base revision, runs the scan, optionally uploads the full JSON artifact, posts/updates a concise comment, and can fail on the configured rule-based threshold.
 
-Expected comment content includes the rule-based score/level, ML probability/category/confidence, top factors, recommendations, synthetic-data caveat, and artifact reference. The workflow has not been run on GitHub Actions, so present this as intended behavior rather than a verified comment. The Docker image and health check also remain unverified.
+Expected comment content includes the rule-based score/level, ML probability/category/confidence, top factors, recommendations, synthetic-data caveat, and artifact reference. The workflow has not been run on GitHub Actions, so present this as intended behavior rather than a verified comment.
+
+For Docker, show the configured `Dockerfile`, `.dockerignore`, and `docker-compose.yml`, and note that Compose configuration was validated. Docker Hub and retrieval of the pinned Python base image worked, but the build stopped at dependency downloads from PyPI after repeated network errors and a 900-second timeout. The image build and container health check remain unverified. The [smoke-test script](../scripts/docker_smoke_test.py) will perform the full build and `/health` check when a stable network is available. If PyPI remains unavailable, an optional local wheelhouse can be used with pip's `--no-index` and `--find-links`; no wheelhouse is included.
 
 ## 7. Explain evaluation and limitations (about 1 minute)
 

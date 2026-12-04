@@ -65,7 +65,9 @@ Action and workflow configuration have local tests but have not been executed on
 
 ## Docker and temporary-file cleanup
 
-The Dockerfile defines a pinned Python base image and a non-root runtime user; Compose drops capabilities, uses a read-only root filesystem, and mounts persistent SQLite storage separately. Model artifacts are mounted read-only and are not baked into the image. Docker build and runtime health were not verified because the image base-layer download stalled.
+The `Dockerfile`, `.dockerignore`, and `docker-compose.yml` are configured, and Docker Compose configuration was validated. Docker Hub access and retrieval of the pinned Python base image were verified. The Docker build reached dependency installation, but PyPI downloads timed out under unstable network conditions, including transient SSL/DNS errors; the smoke-test build command timed out after 900 seconds. The full image build and container runtime `/health` check remain unverified; do not claim a successful build or health check. Compose drops capabilities, uses a read-only root filesystem, and mounts persistent SQLite storage separately. Model artifacts are mounted read-only and are not baked into the image.
+
+The [README's optional offline-build guidance](../README.md#offline-docker-build-optional) describes using a local wheelhouse with pip's `--no-index` and `--find-links` options. No wheelhouse is included.
 
 Archive uploads and cloned repositories are processed in temporary workspaces that are removed after request handling. SQLite history is intentionally persistent until an operator removes or rotates the configured database/volume.
 
@@ -76,4 +78,5 @@ Archive uploads and cloned repositories are processed in temporary workspaces th
 - Archive and clone byte/time limits do not bound every possible CPU or memory cost.
 - Reports and SQLite history persist findings and must be managed as sensitive operational data.
 - Synthetic model artifacts are not validated against real deployment outcomes.
-- Docker runtime and GitHub-hosted workflow execution have not been verified.
+- The full Docker image build and container runtime health check remain unverified because dependency downloads from PyPI timed out under unstable network conditions.
+- GitHub-hosted workflow execution has not been verified.
