@@ -1,0 +1,72 @@
+name: DeployRisk pull request check
+
+on:
+  pull_request:
+
+permissions: read-all
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out pull request
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install project and test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check '.[dev]'
+
+      - name: Run tests
+        shell: bash
+        run: pytest -q
+
+  deployrisk:
+    name: Scan and comment
+    needs: tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Check out pull request repository
+        uses: actions/checkout@v4
+        with:
+          path: source
+          persist-credentials: false
+
+      - name: Check out trusted DeployRisk code and model
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: trusted
+          sparse-checkout: |
+            .github/actions/deployrisk
+            README.md
+            models
+            pyproject.toml
+            src
+          sparse-checkout-cone-mode: true
+          persist-credentials: false
+
+      - name: Run DeployRisk assessment
+        uses: ./trusted/.github/actions/deployrisk
+        with:
+          target: production
+          fail-on-risk-level: high
+          model-dir: ${{ github.workspace }}/trusted/models
+          tool-path: trusted
+          repository-path: source
+          upload-artifact: "true"
+          python-version: "3.12"

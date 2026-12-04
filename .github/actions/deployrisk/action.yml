@@ -1,0 +1,146 @@
+name: DeployRisk pull request assessment
+description: Scan a repository, upload a JSON report, comment on pull requests, and enforce a risk threshold.
+
+inputs:
+  target:
+    description: Deployment target to assess.
+    required: false
+    default: production
+  fail-on-risk-level:
+    description: Minimum risk level that fails the job (none, low, medium, high, critical).
+    required: false
+    default: none
+  model-dir:
+    description: Directory containing trusted trained DeployRisk model artifacts.
+    required: false
+    default: models
+  api-key:
+    description: Optional API key for an external DeployRisk service; local scanning does not use or log it.
+    required: false
+    default: ""
+  upload-artifact:
+    description: Whether to upload the full JSON report as a workflow artifact.
+    required: false
+    default: "true"
+  python-version:
+    description: Python version used by the action.
+    required: false
+    default: "3.12"
+  tool-path:
+    description: Relative path to the trusted DeployRisk source to install.
+    required: false
+    default: .
+  repository-path:
+    description: Relative path to the untrusted repository to scan.
+    required: false
+    default: .
+
+runs:
+  using: composite
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install DeployRisk
+      shell: bash
+      working-directory: ${{ github.workspace }}/${{ inputs.tool-path }}
+      run: |
+        set -euo pipefail
+        python -m pip install --disable-pip-version-check .
+
+    - name: Scan repository
+      shell: bash
+      working-directory: ${{ github.workspace }}/${{ inputs.repository-path }}
+      env:
+        DEPLOYRISK_TARGET: ${{ inputs.target }}
+        DEPLOYRISK_MODEL_DIR: ${{ inputs.model-dir }}
+      run: |
+        set -euo pipefail
+        case "$DEPLOYRISK_TARGET" in
+          development|staging|production) ;;
+          *) echo "::error::Unsupported deployment target."; exit 2 ;;
+        esac
+        deployrisk scan . --format json --ml \
+          --model-dir "$DEPLOYRISK_MODEL_DIR" \
+          --target "$DEPLOYRISK_TARGET" \
+          --output deployrisk-report.json \
+          > /dev/null
+
+    - name: Generate pull request comment
+      shell: bash
+      working-directory: ${{ github.workspace }}/${{ inputs.repository-path }}
+      env:
+        UPLOAD_ARTIFACT: ${{ inputs.upload-artifact }}
+      run: |
+        set -euo pipefail
+        python "$GITHUB_ACTION_PATH/report.py" render \
+          --report deployrisk-report.json \
+          --output deployrisk-comment.md \
+          --upload-artifact "$UPLOAD_ARTIFACT"
+
+    - name: Upload full JSON report
+      if: ${{ inputs.upload-artifact == 'true' }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: deployrisk-report
+        path: ${{ inputs.repository-path }}/deployrisk-report.json
+        if-no-files-found: error
+        retention-days: 7
+
+    - name: Post or update pull request comment
+      if: ${{ github.event_name == 'pull_request' && github.event.pull_request.number != '' }}
+      uses: actions/github-script@v7
+      env:
+        DEPLOYRISK_COMMENT_PATH: ${{ github.workspace }}/${{ inputs.repository-path }}/deployrisk-comment.md
+      with:
+        github-token: ${{ github.token }}
+        script: |
+          const fs = require('fs');
+          const marker = '<!-- deployrisk-report -->';
+          const body = fs.readFileSync(process.env.DEPLOYRISK_COMMENT_PATH, 'utf8');
+          if (!body.startsWith(marker)) {
+            core.setFailed('DeployRisk comment file is invalid.');
+            return;
+          }
+          const issue_number = context.issue.number;
+          if (!issue_number) {
+            core.warning('No pull request number is available; comment was not posted.');
+            return;
+          }
+          const comments = await github.paginate(github.rest.issues.listComments, {
+            owner: context.repo.owner,
+            repo: context.repo.repo,
+            issue_number,
+            per_page: 100,
+          });
+          const existing = comments.find(
+            (comment) => comment.user?.type === 'Bot' && comment.body?.includes(marker)
+          );
+          if (existing) {
+            await github.rest.issues.updateComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              comment_id: existing.id,
+              body,
+            });
+          } else {
+            await github.rest.issues.createComment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number,
+              body,
+            });
+          }
+
+    - name: Enforce configured risk threshold
+      shell: bash
+      working-directory: ${{ github.workspace }}/${{ inputs.repository-path }}
+      env:
+        FAIL_ON_RISK_LEVEL: ${{ inputs.fail-on-risk-level }}
+      run: |
+        set -euo pipefail
+        python "$GITHUB_ACTION_PATH/report.py" enforce \
+          --report deployrisk-report.json \
+          --threshold "$FAIL_ON_RISK_LEVEL"
