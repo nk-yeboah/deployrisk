@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 
 import yaml
@@ -20,13 +21,29 @@ def test_dockerfile_uses_non_root_user_and_healthcheck() -> None:
     ]
     assert len(image_refs) == 2
     assert image_refs[0] == image_refs[1]
-    assert len(image_refs[0].split("@sha256:", 1)[1]) == 64
+    assert all(
+        re.fullmatch(r"python:3\.12\.12-slim-bookworm@sha256:[0-9a-f]{64}", image_ref)
+        for image_ref in image_refs
+    )
     assert "\nUSER deployrisk:deployrisk\n" in dockerfile
     assert "HEALTHCHECK" in dockerfile
     assert "uvicorn" in dockerfile
     assert "COPY --from=builder /wheels /wheels" in dockerfile
     assert "chown deployrisk:deployrisk /var/lib/deployrisk" in dockerfile
     assert "DEPLOYRISK_API_DB_PATH=/var/lib/deployrisk/api_history.db" in dockerfile
+
+
+def test_docker_builder_retries_slow_pypi_connections() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "PIP_DEFAULT_TIMEOUT=120" in dockerfile
+    assert "PIP_RETRIES=10" in dockerfile
+
+    normalized = dockerfile.replace("\\\n", " ")
+    assert re.search(
+        r"RUN python -m pip wheel\s+--no-cache-dir\s+--retries 10\s+"
+        r"--timeout 120\s+--wheel-dir=/wheels\s+\.",
+        normalized,
+    )
 
 
 def test_dockerignore_excludes_local_and_development_content() -> None:
