@@ -1,0 +1,42 @@
+services:
+  api:
+    image: deployrisk:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=320m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      DEPLOYRISK_API_DB_PATH: /var/lib/deployrisk/api_history.db
+      DEPLOYRISK_MODEL_DIR: /app/models
+      DEPLOYRISK_API_ALLOWED_ORIGINS: ${DEPLOYRISK_API_ALLOWED_ORIGINS:-}
+      DEPLOYRISK_API_KEY_SHA256: ${DEPLOYRISK_API_KEY_SHA256:-}
+      DEPLOYRISK_API_MAX_UPLOAD_BYTES: ${DEPLOYRISK_API_MAX_UPLOAD_BYTES:-52428800}
+      DEPLOYRISK_API_MAX_EXTRACTED_BYTES: ${DEPLOYRISK_API_MAX_EXTRACTED_BYTES:-209715200}
+      DEPLOYRISK_API_MAX_ARCHIVE_FILES: ${DEPLOYRISK_API_MAX_ARCHIVE_FILES:-10000}
+      DEPLOYRISK_API_CLONE_TIMEOUT: ${DEPLOYRISK_API_CLONE_TIMEOUT:-60}
+    ports:
+      - "127.0.0.1:${DEPLOYRISK_API_PORT:-8000}:8000"
+    volumes:
+      - deployrisk-data:/var/lib/deployrisk
+      - ${DEPLOYRISK_MODEL_HOST_DIR:-./models}:/app/models:ro
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2).read()"
+      interval: 30s
+      timeout: 3s
+      start_period: 10s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  deployrisk-data:
