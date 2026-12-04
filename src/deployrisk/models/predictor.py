@@ -51,7 +51,13 @@ def predict_features(features: dict[str, Any], model_dir: Path) -> dict[str, Any
         "ml_category_probabilities": category_probabilities,
         "ml_model_version": bundle["model_version"],
         "ml_confidence": max(probability, 1.0 - probability),
+        "ml_category_confidence": bundle["category_confidence"]["level"],
+        "ml_category_confidence_reasons": bundle["category_confidence"]["reasons"],
         "ml_source": "trained_machine_learning_model",
         "ml_confidence_source": "maximum of predicted failure and success probability",
         "ml_category_probabilities_source": "conditional category model given failure",
+        "ml_category_confidence_source": (
+            "minimum per-category examples across repository-isolated "
+            "train, validation, and test splits"
+        ),
     }

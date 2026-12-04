@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.metrics import accuracy_score
 from typer.testing import CliRunner
 
@@ -21,6 +23,13 @@ from deployrisk.schemas import ScanReport
 
 runner = CliRunner()
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+
+def test_synthetic_dataset_defaults_use_requested_scale() -> None:
+    parameters = inspect.signature(generate_synthetic_dataset).parameters
+    assert parameters["samples"].default == 5000
+    assert parameters["repositories"].default == 2000
+    assert parameters["seed"].default == 42
 
 
 def _dataset(tmp_path: Path, samples: int = 180, repositories: int = 18) -> Path:
@@ -88,14 +97,30 @@ def test_binary_metrics_calculate_expected_values() -> None:
 def test_training_saves_reports_model_and_schema(tmp_path: Path) -> None:
     output = tmp_path / "trained"
     report = train_models(_dataset(tmp_path), output)
-    assert set(report["models"]) == {
-        "dummy",
-        "logistic_regression",
-        "hist_gradient_boosting",
+    assert set(report["calibration_comparison"]) == {
+        "uncalibrated_logistic_regression",
+        "sigmoid_calibrated_logistic_regression",
+        "isotonic_calibrated_logistic_regression",
     }
     assert report["dataset_type"] == "synthetic"
     assert report["split"]["test_repository_fraction"] >= 0.2
+    assert report["calibration_cv"]["splitter"] == "GroupKFold"
+    assert report["calibration_cv"]["group_column"] == "repository_id"
     assert report["models"][report["selected_model"]]["confusion_matrix"]
+    assert all(
+        "brier_score" in metrics
+        and "calibration_bins" in metrics
+        and "calibration_summary" in metrics
+        for metrics in report["calibration_comparison"].values()
+    )
+    expected_selection = max(
+        report["calibration_comparison"],
+        key=lambda name: (
+            report["calibration_comparison"][name]["roc_auc"]
+            - report["calibration_comparison"][name]["brier_score"]
+        ),
+    )
+    assert report["selected_model"] == expected_selection
     for artifact in (
         "model.joblib",
         "feature_schema.json",
@@ -107,6 +132,29 @@ def test_training_saves_reports_model_and_schema(tmp_path: Path) -> None:
     schema = json.loads((output / "feature_schema.json").read_text(encoding="utf-8"))
     assert schema["model_features"] == list(MODEL_FEATURES)
     assert "synthetic" in (output / "evaluation_report.md").read_text(encoding="utf-8").lower()
+    import joblib
+
+    bundle = joblib.load(output / "model.joblib")
+    assert set(bundle["calibration_models"]) == set(report["calibration_comparison"])
+    assert isinstance(
+        bundle["calibration_models"]["sigmoid_calibrated_logistic_regression"],
+        CalibratedClassifierCV,
+    )
+    assert isinstance(
+        bundle["calibration_models"]["isotonic_calibrated_logistic_regression"],
+        CalibratedClassifierCV,
+    )
+
+
+def test_category_confidence_flags_small_splits(tmp_path: Path) -> None:
+    report = train_models(_dataset(tmp_path), tmp_path / "low-coverage-model")
+    assert report["category_coverage"]["level"] == "low"
+    assert report["category_coverage"]["reasons"]
+    assert all(
+        count >= 0
+        for split_counts in report["category_coverage"]["counts_by_split"].values()
+        for count in split_counts.values()
+    )
 
 
 def test_predictor_validates_features_and_predicts(tmp_path: Path) -> None:
@@ -122,6 +170,8 @@ def test_predictor_validates_features_and_predicts(tmp_path: Path) -> None:
         "docker",
     }
     assert result["ml_model_version"]
+    assert result["ml_category_confidence"] == "low"
+    assert "ml_confidence" in result
     with pytest.raises(ValueError, match="missing"):
         incomplete = {key: value for key, value in features.items() if key != "has_lockfile"}
         predict_features(incomplete, model_dir)

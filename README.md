@@ -26,8 +26,8 @@ Generate a reproducible synthetic dataset, train group-aware baseline models, an
 write their evaluation reports and artifacts:
 
 ```bash
-deployrisk generate-synthetic-data --samples 2000 --seed 42 \
-  --failure-rate 0.35 --repositories 400 --output data/synthetic_dataset.csv
+deployrisk generate-synthetic-data --samples 5000 --seed 42 \
+  --failure-rate 0.35 --repositories 2000 --output data/synthetic_dataset.csv
 deployrisk train --data data/synthetic_dataset.csv --output models/
 ```
 
@@ -35,6 +35,10 @@ The CSV is explicitly synthetic; a companion
 `synthetic_dataset.csv.metadata.json` records its generator configuration and SHA-256
 hash. The evaluation reports identify the data as synthetic. Their metrics do not
 represent real-world deployment or CI performance.
+The generator defaults to 5,000 snapshots and 2,000 repositories, and mixes category
+sampling with a uniform component to improve category coverage. Category predictions
+are marked low-confidence if any category has fewer than 20 failed examples in a
+repository-isolated train, validation, or test split.
 
 To add the saved model's separate assessment to a scan's JSON output:
 

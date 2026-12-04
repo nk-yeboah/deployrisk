@@ -3,12 +3,21 @@
   "synthetic": true,
   "schema_version": "1.0",
   "generator": "deployrisk.models.synthetic_generator",
-  "generator_version": "1.0.0",
+  "generator_version": "1.1.0",
   "configuration": {
-    "samples": 500,
+    "samples": 5000,
     "seed": 42,
     "requested_failure_rate": 0.35,
-    "repositories": 400
+    "repositories": 2000,
+    "category_sampling_uniform_mixture": 0.5
   },
-  "dataset_sha256": "0009835264fb98d84788ad2cfc2ceaa777c0d46d450949df70ab117da1d68057"
+  "failure_categories": [
+    "dependency",
+    "configuration",
+    "docker",
+    "ci_workflow",
+    "database_migration",
+    "test_build"
+  ],
+  "dataset_sha256": "ce5ec3988deb8305ff599056b3fc100f4e32db40c5220eac3914b6794f6ba7cb"
 }

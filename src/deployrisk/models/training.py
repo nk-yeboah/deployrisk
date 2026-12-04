@@ -11,6 +11,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import sklearn
+from sklearn.calibration import CalibratedClassifierCV
 from sklearn.compose import ColumnTransformer
 from sklearn.dummy import DummyClassifier
 from sklearn.ensemble import HistGradientBoostingClassifier
@@ -34,8 +35,9 @@ from deployrisk.models.dataset import (
 from deployrisk.models.evaluation import binary_metrics, category_metrics, render_markdown_report
 from deployrisk.models.persistence import save_artifacts
 
-MODEL_VERSION = "deployrisk-baseline-1.0"
+MODEL_VERSION = "deployrisk-baseline-1.1"
 RANDOM_STATE = 42
+MIN_CATEGORY_EXAMPLES_PER_SPLIT = 20
 
 
 def _split_groups(data: pd.DataFrame) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -129,6 +131,37 @@ def _fit(model: Pipeline, features: pd.DataFrame, labels: np.ndarray, name: str)
     model.fit(features, labels, **kwargs)
 
 
+def _group_splits(
+    features: pd.DataFrame, labels: np.ndarray, groups: np.ndarray
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Materialize group-aware folds for estimators requiring precomputed CV splits."""
+    split_count = min(5, len(np.unique(groups)))
+    if split_count < 2:
+        raise ValueError("Calibration requires at least 2 training repositories.")
+    return list(GroupKFold(n_splits=split_count).split(features, labels, groups))
+
+
+def _fit_calibrated(
+    method: str,
+    features: pd.DataFrame,
+    labels: np.ndarray,
+    groups: np.ndarray,
+) -> CalibratedClassifierCV:
+    """Fit logistic regression calibration using repository-isolated folds."""
+    model = CalibratedClassifierCV(
+        estimator=_build_models()["logistic_regression"],
+        method=method,
+        cv=_group_splits(features, labels, groups),
+    )
+    model.fit(features, labels)
+    return model
+
+
+def _category_counts(frame: pd.DataFrame) -> dict[str, int]:
+    counts = frame.loc[frame[LABEL_COLUMN].astype(int).eq(1), "failure_category"].value_counts()
+    return {category: int(counts.get(category, 0)) for category in FAILURE_CATEGORIES}
+
+
 def _cv_results(
     name: str,
     model: Pipeline,
@@ -176,41 +209,68 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
     x_test = features.iloc[test_indices]
     y_test = labels[test_indices]
 
-    models = _build_models()
+    baseline_models = _build_models()
     cross_validation = {
         name: _cv_results(name, model, x_train, y_train, groups_train)
-        for name, model in models.items()
+        for name, model in baseline_models.items()
     }
+    if len(np.unique(y_validation)) != 2:
+        raise ValueError("Validation split must contain both success and failure examples.")
 
-    # Keep validation out of fitting until model selection has completed.
-    validation_scores: dict[str, float | None] = {}
-    for name, model in models.items():
+    baseline_validation: dict[str, dict[str, Any]] = {}
+    for name, model in baseline_models.items():
         _fit(model, x_train, y_train, name)
-        validation_probabilities = model.predict_proba(x_validation)[:, 1]
-        validation_scores[name] = (
-            float(roc_auc_score(y_validation, validation_probabilities))
-            if len(np.unique(y_validation)) == 2
-            else None
+        baseline_validation[name] = binary_metrics(
+            y_validation, model.predict_proba(x_validation)[:, 1]
         )
 
-    selected_name = max(
-        models,
-        key=lambda name: (
-            validation_scores[name]
-            if validation_scores[name] is not None
-            else cross_validation[name]["roc_auc_mean"] or 0.0
-        ),
-    )
-    selected_model = models[selected_name]
+    calibration_candidates: dict[str, Any] = {}
+    uncalibrated = baseline_models["logistic_regression"]
+    calibration_candidates["uncalibrated_logistic_regression"] = uncalibrated
+    for method in ("sigmoid", "isotonic"):
+        candidate_name = f"{method}_calibrated_logistic_regression"
+        calibration_candidates[candidate_name] = _fit_calibrated(
+            method, x_train, y_train, groups_train
+        )
+    calibration_comparison = {
+        name: binary_metrics(y_validation, model.predict_proba(x_validation)[:, 1])
+        for name, model in calibration_candidates.items()
+    }
+    validation_selection_scores = {
+        name: (
+            metrics["roc_auc"] - metrics["brier_score"]
+            if metrics["roc_auc"] is not None
+            else float("-inf")
+        )
+        for name, metrics in calibration_comparison.items()
+    }
+    selected_name = max(validation_selection_scores, key=validation_selection_scores.get)
 
-    # Refit final candidates on train+validation, then evaluate once on held-out test.
+    # Fit each compared procedure on train+validation, then test only the selected one.
     combined_features = pd.concat([x_train, x_validation], ignore_index=True)
     combined_labels = np.concatenate([y_train, y_validation])
-    test_metrics: dict[str, dict[str, Any]] = {}
-    for name, model in models.items():
-        _fit(model, combined_features, combined_labels, name)
-        test_probabilities = model.predict_proba(x_test)[:, 1]
-        test_metrics[name] = binary_metrics(y_test, test_probabilities)
+    combined_groups = np.concatenate([groups_train, validation[GROUP_COLUMN].to_numpy()])
+    final_models = {
+        "uncalibrated_logistic_regression": _build_models()["logistic_regression"],
+        "sigmoid_calibrated_logistic_regression": _fit_calibrated(
+            "sigmoid", combined_features, combined_labels, combined_groups
+        ),
+        "isotonic_calibrated_logistic_regression": _fit_calibrated(
+            "isotonic", combined_features, combined_labels, combined_groups
+        ),
+    }
+    _fit(
+        final_models["uncalibrated_logistic_regression"],
+        combined_features,
+        combined_labels,
+        "logistic_regression",
+    )
+    selected_method = {
+        "sigmoid_calibrated_logistic_regression": "sigmoid",
+        "isotonic_calibrated_logistic_regression": "isotonic",
+    }.get(selected_name)
+    final_model = final_models[selected_name]
+    test_metrics = binary_metrics(y_test, final_model.predict_proba(x_test)[:, 1])
 
     failed_train = combined_labels == 1
     category_labels = data.iloc[np.concatenate([train_indices, validation_indices])][
@@ -247,10 +307,10 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
         category_report = {}
 
     importances = permutation_importance(
-        selected_model,
-        x_test,
-        y_test,
-        scoring="roc_auc" if len(np.unique(y_test)) == 2 else "accuracy",
+        final_model,
+        x_train,
+        y_train,
+        scoring="roc_auc" if len(np.unique(y_train)) == 2 else "accuracy",
         n_repeats=3,
         random_state=RANDOM_STATE,
     )
@@ -275,6 +335,27 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
     ):
         raise RuntimeError("Repository group leakage detected across data splits.")
 
+    category_counts_by_split = {
+        "train": _category_counts(train),
+        "validation": _category_counts(validation),
+        "test": _category_counts(test),
+    }
+    low_confidence_reasons = [
+        (
+            f"{split_name} has {count} '{category}' failures; "
+            f"at least {MIN_CATEGORY_EXAMPLES_PER_SPLIT} are recommended"
+        )
+        for split_name, category_counts in category_counts_by_split.items()
+        for category, count in category_counts.items()
+        if count < MIN_CATEGORY_EXAMPLES_PER_SPLIT
+    ]
+    category_confidence = {
+        "level": "low" if low_confidence_reasons else "adequate",
+        "minimum_examples_per_category_per_split": MIN_CATEGORY_EXAMPLES_PER_SPLIT,
+        "counts_by_split": category_counts_by_split,
+        "reasons": low_confidence_reasons,
+    }
+
     report: dict[str, Any] = {
         "dataset_type": DATASET_TYPE,
         "synthetic_data_statement": (
@@ -289,6 +370,7 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
             },
             "sha256": hashlib.sha256(data_path.read_bytes()).hexdigest(),
         },
+        "category_coverage": category_confidence,
         "schema_version": SCHEMA_VERSION,
         "feature_names": list(MODEL_FEATURES),
         "split": {
@@ -321,11 +403,20 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
             },
         },
         "cross_validation": cross_validation,
-        "validation_roc_auc": validation_scores,
+        "calibration_cv": {
+            "splitter": "GroupKFold",
+            "group_column": GROUP_COLUMN,
+            "folds": min(5, len(repository_sets["train"])),
+        },
+        "baseline_validation_metrics": baseline_validation,
+        "calibration_comparison": calibration_comparison,
         "selected_model": selected_name,
-        "models": test_metrics,
+        "validation_selection_score": validation_selection_scores[selected_name],
+        "selection_rule": "maximize validation ROC-AUC minus validation Brier score",
+        "models": {selected_name: test_metrics},
         "category_metrics": category_report,
         "feature_importance": feature_importance,
+        "feature_importance_source": "permutation importance on training rows",
         "known_limitations": [
             "Rows are synthetic and not linked to actual deployment or CI outcomes.",
             (
@@ -355,15 +446,21 @@ def train_models(data_path: Path, output_dir: Path) -> dict[str, Any]:
         "dataset_sha256": report["dataset"]["sha256"],
         "dataset_type": DATASET_TYPE,
         "selected_model": selected_name,
+        "calibration_method": selected_method or "none",
         "feature_schema_version": SCHEMA_VERSION,
         "scikit_learn_version": sklearn.__version__,
         "random_state": RANDOM_STATE,
     }
     bundle = {
         "model_version": MODEL_VERSION,
-        "failure_model": selected_model,
+        "failure_model": final_model,
         "category_model": category_model,
+        "calibration_models": final_models,
         "feature_schema": feature_schema,
+        "category_confidence": {
+            "level": category_confidence["level"],
+            "reasons": low_confidence_reasons,
+        },
     }
     markdown = render_markdown_report(report)
     save_artifacts(output_dir, bundle, feature_schema, training_metadata, report, markdown)

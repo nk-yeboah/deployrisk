@@ -203,7 +203,7 @@ def generate_synthetic_data(
         "--output",
         help="Path for the generated CSV dataset.",
     ),
-    samples: int = typer.Option(2000, "--samples", min=1, help="Number of snapshots to generate."),
+    samples: int = typer.Option(5000, "--samples", min=1, help="Number of snapshots to generate."),
     seed: int = typer.Option(42, "--seed", help="Random seed for reproducible generation."),
     failure_rate: float = typer.Option(
         0.35,
@@ -213,7 +213,7 @@ def generate_synthetic_data(
         help="Requested expected fraction of failed snapshots.",
     ),
     repositories: int = typer.Option(
-        400,
+        2000,
         "--repositories",
         min=1,
         help="Number of distinct synthetic repositories.",

@@ -174,15 +174,16 @@ def _failure_probabilities(
     if target == "production":
         scores = {name: score * 1.10 for name, score in scores.items()}
     total = sum(scores.values())
-    return {name: score / total for name, score in scores.items()}
+    # Keep every category represented while retaining the static-signal ranking.
+    return {name: 0.5 / len(scores) + 0.5 * score / total for name, score in scores.items()}
 
 
 def generate_synthetic_dataset(
     output: Path,
-    samples: int = 2000,
+    samples: int = 5000,
     seed: int = 42,
     failure_rate: float = 0.35,
-    repositories: int = 400,
+    repositories: int = 2000,
 ) -> tuple[pd.DataFrame, Path]:
     """Generate a deterministic CSV and companion metadata file."""
     if samples < 1:
@@ -271,13 +272,15 @@ def generate_synthetic_dataset(
         "synthetic": True,
         "schema_version": SCHEMA_VERSION,
         "generator": "deployrisk.models.synthetic_generator",
-        "generator_version": "1.0.0",
+        "generator_version": "1.1.0",
         "configuration": {
             "samples": samples,
             "seed": seed,
             "requested_failure_rate": failure_rate,
             "repositories": repositories,
+            "category_sampling_uniform_mixture": 0.5,
         },
+        "failure_categories": list(FAILURE_CATEGORIES),
         "dataset_sha256": digest,
     }
     metadata_path.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")

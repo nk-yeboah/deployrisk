@@ -40,6 +40,19 @@ def binary_metrics(y_true: np.ndarray, probabilities: np.ndarray) -> dict[str, A
                     "sample_count": int(mask.sum()),
                 }
             )
+    calibration_error = sum(
+        entry["sample_count"]
+        / len(y_true)
+        * abs(entry["mean_predicted_probability"] - entry["observed_failure_rate"])
+        for entry in calibration
+    )
+    max_calibration_error = max(
+        (
+            abs(entry["mean_predicted_probability"] - entry["observed_failure_rate"])
+            for entry in calibration
+        ),
+        default=0.0,
+    )
     return {
         "accuracy": float(accuracy_score(y_true, predictions)),
         "precision": float(precision_score(y_true, predictions, zero_division=0)),
@@ -60,6 +73,11 @@ def binary_metrics(y_true: np.ndarray, probabilities: np.ndarray) -> dict[str, A
             zero_division=0,
         ),
         "calibration_bins": calibration,
+        "calibration_summary": {
+            "expected_calibration_error": float(calibration_error),
+            "maximum_bin_error": float(max_calibration_error),
+            "populated_bins": len(calibration),
+        },
     }
 
 
@@ -108,6 +126,44 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             f"{roc_auc_display} | {metrics['pr_auc']:.3f} | "
             f"{metrics['brier_score']:.3f} |"
         )
+    lines.extend(["", "## Validation calibration comparison", ""])
+    lines.extend(
+        [
+            "Calibration candidates use logistic regression with repository-grouped "
+            "cross-validation. Candidate selection uses validation ROC-AUC minus Brier score; "
+            "the held-out test is reserved for the selected model.",
+            "",
+            "| Candidate | ROC-AUC | Brier | ECE |",
+            "|---|---:|---:|---:|",
+        ]
+    )
+    for name, metrics in report["calibration_comparison"].items():
+        lines.append(
+            f"| {name} | {metrics['roc_auc']:.3f} | {metrics['brier_score']:.3f} | "
+            f"{metrics['calibration_summary']['expected_calibration_error']:.3f} |"
+        )
+    lines.extend(
+        [
+            "",
+            f"Selected using validation metrics: `{report['selected_model']}` "
+            f"(ROC-AUC - Brier = {report['validation_selection_score']:.3f}).",
+            "",
+        ]
+    )
+    for name, metrics in report["calibration_comparison"].items():
+        lines.extend(
+            [
+                f"### {name}",
+                "",
+                f"- Brier score: {metrics['brier_score']:.4f}",
+                f"- Calibration summary: `{json.dumps(metrics['calibration_summary'])}`",
+                "",
+                "Calibration bins:",
+                "",
+                f"```json\n{json.dumps(metrics['calibration_bins'], indent=2)}\n```",
+                "",
+            ]
+        )
     lines.extend(["", "## Confusion matrices", ""])
     for name, metrics in report["models"].items():
         lines.extend(
@@ -124,6 +180,9 @@ def render_markdown_report(report: dict[str, Any]) -> str:
                 "Calibration bins:",
                 "",
                 f"```json\n{json.dumps(metrics['calibration_bins'], indent=2)}\n```",
+                "Calibration summary:",
+                "",
+                f"```json\n{json.dumps(metrics['calibration_summary'], indent=2)}\n```",
                 "",
             ]
         )
@@ -132,12 +191,29 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "## Selected model cross-validation",
             "",
             f"- Selected: `{report['selected_model']}`",
-            "- Validation ROC-AUC:",
-            "",
-            f"```json\n{json.dumps(report['validation_roc_auc'], indent=2)}\n```",
+            f"- Validation selection score: "
+            f"`{report['validation_selection_score']:.3f}` "
+            f"({report['selection_rule']})",
             "- Group-aware CV:",
             "",
             f"```json\n{json.dumps(report['cross_validation'], indent=2)}\n```",
+            "",
+            "## Category coverage and confidence",
+            "",
+        ]
+    )
+    if report["category_coverage"]["level"] == "low":
+        lines.extend(
+            [
+                "> **LOW CONFIDENCE:** one or more failure categories have fewer than "
+                f"{report['category_coverage']['minimum_examples_per_category_per_split']} "
+                "examples in a repository-isolated split.",
+                "",
+            ]
+        )
+    lines.extend(
+        [
+            f"```json\n{json.dumps(report['category_coverage'], indent=2)}\n```",
             "",
             "## Category prediction",
             "",
@@ -145,6 +221,7 @@ def render_markdown_report(report: dict[str, Any]) -> str:
             "",
             "## Feature importance",
             "",
+            f"- Source: {report['feature_importance_source']}",
             f"```json\n{json.dumps(report['feature_importance'], indent=2)}\n```",
             "",
             "## Model and training details",
