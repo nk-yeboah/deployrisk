@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,6 @@ from deployrisk.models.evaluation import binary_metrics
 from deployrisk.models.predictor import predict_features
 from deployrisk.models.synthetic_generator import generate_synthetic_dataset
 from deployrisk.models.training import _split_groups, train_models
-from deployrisk.schemas import ScanReport
 
 runner = CliRunner()
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
@@ -170,13 +170,16 @@ def test_predictor_validates_features_and_predicts(tmp_path: Path) -> None:
         "docker",
     }
     assert result["ml_model_version"]
-    assert result["ml_category_confidence"] == "low"
+    assert result["ml_enabled"] is True
+    assert result["ml_predicted_failure"] is (result["ml_failure_probability"] >= 0.5)
     assert "ml_confidence" in result
     with pytest.raises(ValueError, match="missing"):
         incomplete = {key: value for key, value in features.items() if key != "has_lockfile"}
         predict_features(incomplete, model_dir)
     with pytest.raises(ValueError, match="unexpected"):
         predict_features({**features, "unknown": 1}, model_dir)
+    with pytest.raises(ValueError, match="finite numeric"):
+        predict_features({**features, "dependency_count": "many"}, model_dir)
 
 
 def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -> None:
@@ -200,26 +203,126 @@ def test_cli_generation_training_and_separate_scan_assessments(tmp_path: Path) -
     trained = runner.invoke(app, ["train", "--data", str(data_path), "--output", str(model_dir)])
     assert trained.exit_code == 0, trained.stdout
 
+    db_path = tmp_path / "history.db"
+    base_args = [
+        "scan",
+        str(FIXTURES_DIR / "risky_app"),
+        "--format",
+        "json",
+        "--db-path",
+        str(db_path),
+    ]
+    rule_only = runner.invoke(app, base_args)
+    assert rule_only.exit_code == 0, rule_only.output
+    rule_payload = json.loads(rule_only.stdout)
+    assert not any(key.startswith("ml_") for key in rule_payload)
+
+    output_path = tmp_path / "ml-report.json"
     scanned = runner.invoke(
+        app,
+        base_args
+        + [
+            "--ml",
+            "--model-dir",
+            str(model_dir),
+            "--output",
+            str(output_path),
+        ],
+    )
+    assert scanned.exit_code == 0, scanned.output
+    result = json.loads(scanned.stdout)
+    output_payload = json.loads(output_path.read_text(encoding="utf-8"))
+    assert result == output_payload
+    expected_ml_fields = {
+        "ml_enabled",
+        "ml_model_version",
+        "ml_failure_probability",
+        "ml_predicted_failure",
+        "ml_predicted_category",
+        "ml_category_probabilities",
+        "ml_confidence",
+        "ml_feature_values",
+        "ml_model_path",
+        "ml_assessment_note",
+    }
+    assert expected_ml_fields.issubset(result)
+    assert result["ml_enabled"] is True
+    assert result["ml_predicted_failure"] is (result["ml_failure_probability"] >= 0.5)
+    assert result["ml_model_path"] == str((model_dir / "model.joblib").resolve())
+    assert "synthetic" in result["ml_assessment_note"].lower()
+    assert result["risk_score"] == rule_payload["risk_score"]
+    for key in (
+        "risk_level",
+        "predicted_category",
+        "category_probabilities",
+        "top_risk_factors",
+        "recommendations",
+    ):
+        assert result[key] == rule_payload[key]
+
+    clean = runner.invoke(
         app,
         [
             "scan",
-            str(FIXTURES_DIR / "risky_app"),
+            str(FIXTURES_DIR / "clean_fastapi"),
             "--format",
             "json",
+            "--ml",
             "--model-dir",
             str(model_dir),
             "--db-path",
-            str(tmp_path / "history.db"),
+            str(tmp_path / "clean-history.db"),
         ],
     )
-    assert scanned.exit_code == 0, scanned.stdout
-    result = json.loads(scanned.stdout)
-    rule_report = ScanReport.model_validate(
-        {key: value for key, value in result.items() if not key.startswith("ml_")}
+    assert clean.exit_code == 0, clean.output
+    assert json.loads(clean.stdout)["ml_enabled"] is True
+
+    rich = runner.invoke(
+        app,
+        [
+            "scan",
+            str(FIXTURES_DIR / "clean_fastapi"),
+            "--ml",
+            "--model-dir",
+            str(model_dir),
+            "--db-path",
+            str(tmp_path / "rich-history.db"),
+        ],
     )
-    assert "risk_score" in result
-    assert "top_risk_factors" in result
-    assert "recommendations" in result
-    assert result["ml_source"] == "trained_machine_learning_model"
-    assert rule_report.model_dump(mode="json")["risk_score"] == result["risk_score"]
+    assert rich.exit_code == 0, rich.output
+    assert "ML assessment" in rich.stdout
+    assert "Failure probability:" in rich.stdout
+    assert "Predicted outcome:" in rich.stdout
+    assert "Confidence:" in rich.stdout
+    assert "synthetic training distribution" in rich.stdout
+
+    missing_dir = runner.invoke(
+        app,
+        base_args + ["--ml", "--model-dir", str(tmp_path / "missing-model-dir")],
+    )
+    assert missing_dir.exit_code == 1
+    assert "Model directory not found" in missing_dir.output
+
+    missing_model_dir = tmp_path / "missing-model-file"
+    missing_model_dir.mkdir()
+    for filename in ("feature_schema.json", "training_metadata.json"):
+        shutil.copy2(model_dir / filename, missing_model_dir / filename)
+    missing_model = runner.invoke(
+        app,
+        base_args + ["--ml", "--model-dir", str(missing_model_dir)],
+    )
+    assert missing_model.exit_code == 1
+    assert "model.joblib" in missing_model.output
+
+    invalid_schema_dir = tmp_path / "invalid-schema"
+    shutil.copytree(model_dir, invalid_schema_dir)
+    schema_path = invalid_schema_dir / "feature_schema.json"
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    schema["schema_version"] = "999"
+    schema_path.write_text(json.dumps(schema), encoding="utf-8")
+    invalid_schema = runner.invoke(
+        app,
+        base_args + ["--ml", "--model-dir", str(invalid_schema_dir)],
+    )
+    assert invalid_schema.exit_code == 1
+    assert "Feature schema version mismatch" in invalid_schema.output

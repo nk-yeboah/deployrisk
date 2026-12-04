@@ -2,18 +2,27 @@
 
 from __future__ import annotations
 
+import math
+import numbers
 from pathlib import Path
 from typing import Any
 
 import pandas as pd
 
-from deployrisk.models.dataset import FAILURE_CATEGORIES, MODEL_FEATURES
+from deployrisk.models.dataset import FAILURE_CATEGORIES, MODEL_FEATURES, SCHEMA_VERSION
 from deployrisk.models.persistence import load_artifacts
+
+FAILURE_THRESHOLD = 0.5
 
 
 def predict_features(features: dict[str, Any], model_dir: Path) -> dict[str, Any]:
     """Predict failure probability and conditional category probabilities."""
-    bundle, schema = load_artifacts(model_dir)
+    bundle, schema, metadata, model_path = load_artifacts(model_dir)
+    if schema.get("schema_version") != SCHEMA_VERSION:
+        raise ValueError(
+            f"Feature schema version mismatch: expected {SCHEMA_VERSION}, "
+            f"got {schema.get('schema_version')!r}."
+        )
     expected = schema.get("model_features")
     if expected != list(MODEL_FEATURES):
         raise ValueError(
@@ -29,6 +38,20 @@ def predict_features(features: dict[str, Any], model_dir: Path) -> dict[str, Any
         if extra:
             details.append(f"unexpected: {', '.join(extra)}")
         raise ValueError(f"Feature vector does not match the model schema ({'; '.join(details)}).")
+    numeric_features = schema.get("numeric_features")
+    categorical_features = schema.get("categorical_features")
+    if numeric_features != list(MODEL_FEATURES[:-1]) or categorical_features != [
+        "deployment_target"
+    ]:
+        raise ValueError("Feature schema has invalid feature types; retrain the model.")
+    for name in numeric_features:
+        value = features[name]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, numbers.Real)
+            or not math.isfinite(float(value))
+        ):
+            raise ValueError(f"Feature '{name}' must be a finite numeric value.")
     if features["deployment_target"] not in {"development", "staging", "production"}:
         raise ValueError("deployment_target must be development, staging, or production.")
 
@@ -40,24 +63,25 @@ def predict_features(features: dict[str, Any], model_dir: Path) -> dict[str, Any
         raw_probabilities = category_model.predict_proba(row)[0]
         for category, value in zip(category_model.classes_, raw_probabilities, strict=True):
             category_probabilities[str(category)] = float(value)
+    predicted_failure = probability >= FAILURE_THRESHOLD
     predicted_category = (
         max(category_probabilities, key=category_probabilities.get)
-        if probability >= 0.5 and category_model is not None
+        if (predicted_failure and category_model is not None)
         else None
     )
     return {
+        "ml_enabled": True,
         "ml_failure_probability": probability,
+        "ml_predicted_failure": predicted_failure,
         "ml_predicted_category": predicted_category,
         "ml_category_probabilities": category_probabilities,
-        "ml_model_version": bundle["model_version"],
+        "ml_model_version": metadata["model_version"],
         "ml_confidence": max(probability, 1.0 - probability),
-        "ml_category_confidence": bundle["category_confidence"]["level"],
-        "ml_category_confidence_reasons": bundle["category_confidence"]["reasons"],
-        "ml_source": "trained_machine_learning_model",
-        "ml_confidence_source": "maximum of predicted failure and success probability",
-        "ml_category_probabilities_source": "conditional category model given failure",
-        "ml_category_confidence_source": (
-            "minimum per-category examples across repository-isolated "
-            "train, validation, and test splits"
+        "ml_feature_values": {name: features[name] for name in expected},
+        "ml_model_path": str(model_path),
+        "ml_assessment_note": (
+            "This estimate reflects a synthetic training distribution and is not a guarantee. "
+            "Failure is predicted at probability >= 0.5. Rule-based risk scores, evidence, "
+            "and recommendations are separate and unchanged."
         ),
     }

@@ -40,13 +40,20 @@ sampling with a uniform component to improve category coverage. Category predict
 are marked low-confidence if any category has fewer than 20 failed examples in a
 repository-isolated train, validation, or test split.
 
-To add the saved model's separate assessment to a scan's JSON output:
+Rule-based scans do not load a model by default. To opt in to a separate ML assessment
+in JSON or human-readable output (using `models/` by default):
 
 ```bash
-deployrisk scan . --format json --model-dir models/
+deployrisk scan . --format json --ml
+deployrisk scan . --format json --ml --model-dir models/
 ```
 
-The existing rule-based `risk_score`, evidence, and recommendations remain unchanged.
-ML fields are prefixed with `ml_` and identify their source. Model files use joblib's
-pickle-based format; **load model artifacts only from trusted sources**, because
-loading an untrusted artifact can execute arbitrary code.
+The ML failure threshold is 0.5. Its `ml_` fields and human-readable assessment remain
+separate from the existing rule-based `risk_score`, evidence, and recommendations.
+Human-readable ML confidence is based on `max(failure_probability, 1 - failure_probability)`:
+HIGH at 0.85 or above, MEDIUM at 0.65 or above, and LOW otherwise.
+The ML estimate is based on synthetic training data, is not a guarantee, and must not
+be treated as real-world performance. Model paths and schema metadata are validated
+before loading. Model files use joblib's pickle-based format; **only opt in with a
+trusted model directory**, because loading an untrusted artifact can execute arbitrary
+code.

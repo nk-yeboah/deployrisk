@@ -153,3 +153,16 @@ class ScanReport(BaseModel):
         default=None,
         description="Version or type of ML model used alongside static checks, if any.",
     )
+    ml_enabled: bool | None = Field(
+        default=None,
+        description="Whether an opt-in machine-learning assessment was included.",
+    )
+    ml_model_version: str | None = Field(default=None)
+    ml_failure_probability: float | None = Field(default=None, ge=0.0, le=1.0)
+    ml_predicted_failure: bool | None = Field(default=None)
+    ml_predicted_category: FailureCategory | None = Field(default=None)
+    ml_category_probabilities: dict[str, float] | None = Field(default=None)
+    ml_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    ml_feature_values: dict[str, int | float | str] | None = Field(default=None)
+    ml_model_path: str | None = Field(default=None)
+    ml_assessment_note: str | None = Field(default=None)

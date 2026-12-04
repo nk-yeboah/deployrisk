@@ -48,7 +48,11 @@ def main(
     """DeployRisk CLI entry point."""
 
 
-def _render_rich_report(report: ScanReport, feature_dict: dict[str, int] | None = None) -> None:
+def _render_rich_report(
+    report: ScanReport,
+    feature_dict: dict[str, int] | None = None,
+    ml_assessment: dict | None = None,
+) -> None:
     color_map = {
         RiskLevel.LOW: "green",
         RiskLevel.MEDIUM: "yellow",
@@ -103,6 +107,30 @@ def _render_rich_report(report: ScanReport, feature_dict: dict[str, int] | None 
             f"migrations={feature_dict['migration_count']}[/dim]"
         )
 
+    if ml_assessment is not None:
+        confidence = ml_assessment["ml_confidence"]
+        confidence_label = (
+            "HIGH" if confidence >= 0.85 else "MEDIUM" if confidence >= 0.65 else "LOW"
+        )
+        predicted_category = ml_assessment["ml_predicted_category"] or "none"
+        outcome = "FAILURE" if ml_assessment["ml_predicted_failure"] else "SUCCESS"
+        console.print(
+            Panel(
+                "\n".join(
+                    [
+                        f"Failure probability: {ml_assessment['ml_failure_probability']:.2f}",
+                        f"Predicted outcome: {outcome}",
+                        f"Predicted category: {predicted_category}",
+                        f"Model: {ml_assessment['ml_model_version']}",
+                        f"Confidence: {confidence_label}",
+                        f"[dim]{ml_assessment['ml_assessment_note']}[/dim]",
+                    ]
+                ),
+                title="ML assessment",
+                expand=False,
+            )
+        )
+
 
 @app.command()
 def scan(
@@ -131,10 +159,15 @@ def scan(
         "--db-path",
         help="Optional SQLite path for storing scan history.",
     ),
-    model_dir: Path | None = typer.Option(
-        None,
+    ml: bool = typer.Option(
+        False,
+        "--ml",
+        help="Add an opt-in ML assessment (loads a trusted local model).",
+    ),
+    model_dir: Path = typer.Option(
+        Path("models"),
         "--model-dir",
-        help="Optional trusted model directory; adds a separate ML assessment to JSON output.",
+        help=("Directory containing trusted model and feature metadata (default: models)."),
     ),
 ) -> None:
     """Scan a local repository for probabilistic deployment risks.
@@ -166,16 +199,33 @@ def scan(
 
     ScanHistoryStore(config.storage.db_path).save(report)
     report_payload = report.model_dump(mode="json")
-    if model_dir is not None:
+    ml_assessment = None
+    if ml:
         try:
             ml_assessment = predict_features(
                 {**features.to_dict(), "deployment_target": target.value},
                 model_dir,
             )
         except (FileNotFoundError, ValueError, OSError) as exc:
-            console.print(f"[red]ML prediction error:[/red] {exc}")
+            typer.echo(f"ML assessment error: {exc}", err=True)
             raise typer.Exit(code=1) from exc
-        report_payload.update(ml_assessment)
+        report_payload = ScanReport.model_validate({**report_payload, **ml_assessment}).model_dump(
+            mode="json"
+        )
+    else:
+        for field in (
+            "ml_enabled",
+            "ml_model_version",
+            "ml_failure_probability",
+            "ml_predicted_failure",
+            "ml_predicted_category",
+            "ml_category_probabilities",
+            "ml_confidence",
+            "ml_feature_values",
+            "ml_model_path",
+            "ml_assessment_note",
+        ):
+            report_payload.pop(field, None)
     json_payload = json.dumps(report_payload, indent=2)
 
     if output is not None:
@@ -185,13 +235,7 @@ def scan(
     if fmt == "json":
         typer.echo(json_payload)
     else:
-        _render_rich_report(report, features.to_dict())
-        if model_dir is not None:
-            console.print(
-                f"[cyan]ML failure probability:[/cyan] "
-                f"{ml_assessment['ml_failure_probability']:.1%} "
-                f"(model {ml_assessment['ml_model_version']})"
-            )
+        _render_rich_report(report, features.to_dict(), ml_assessment)
         if output is not None:
             console.print(f"[green]JSON report saved to {output}[/green]")
 
