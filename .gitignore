@@ -22,6 +22,19 @@ htmlcov/
 *.db
 *.sqlite
 *.sqlite3
+*_report.json
+*_report.md
+!docs/project_report.md
+deployrisk-comment.md
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+
+# Logs and temporary files
+*.log
+*.tmp
 
 # OS
 .DS_Store
