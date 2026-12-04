@@ -88,7 +88,7 @@ def test_workflow_uses_minimal_permissions_and_no_pull_request_target() -> None:
     assert action_step["with"]["upload-artifact"] == "true"
     assert action_step["with"]["model-dir"].endswith("/trusted/models")
     assert action_step["with"]["tool-path"] == "trusted"
-    assert action_step["with"]["repository-path"] == "source"
+    assert action_step["with"]["repository-path"] == "source/tests/fixtures/clean_app"
 
 
 def test_risk_threshold_logic_maps_levels_and_none_correctly() -> None:
