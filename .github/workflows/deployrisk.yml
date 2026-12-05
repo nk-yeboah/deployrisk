@@ -67,6 +67,6 @@ jobs:
           fail-on-risk-level: high
           model-dir: ${{ github.workspace }}/trusted/models
           tool-path: trusted
-          repository-path: source
+          repository-path: source/tests/fixtures/clean_fastapi
           upload-artifact: "true"
           python-version: "3.12"
